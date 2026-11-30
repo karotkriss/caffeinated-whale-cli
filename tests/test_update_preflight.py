@@ -1357,6 +1357,7 @@ _BACKUP_ONLY_AND_OTHER_FACTS = [
     {"code": "disk.low", "free_mb": 100, "need_mb": 900},
     {"code": "git.remote_unreachable", "app": "a", "remote": "upstream", "error": "auth"},
 ]
+_DISK_FULL = {"code": "disk.full", "free_mb": 50}
 
 
 def test_with_a_backup_the_backup_only_facts_block():
@@ -1387,6 +1388,16 @@ def test_no_backup_turns_only_the_backup_only_blockers_into_notices():
     assert by_severity[("tool.missing", "gzip")] == up.NOTICE
     assert not any(f.code == "disk.low" for f in findings)
     assert not any("backup would fail" in f.message for f in findings)
+
+
+def test_a_nearly_full_disk_still_blocks_without_a_backup_and_names_no_backup():
+    # pip, yarn and git also write to the bench filesystem, so the floor stands.
+    (with_backup,) = up.classify([_DISK_FULL], project="proj")
+    (without,) = up.classify([_DISK_FULL], project="proj", backup=False)
+
+    assert with_backup.severity == without.severity == up.BLOCKER
+    assert "backup" in with_backup.message
+    assert "backup" not in without.message
 
 
 def test_an_unknown_code_is_unverified_rather_than_dropped():

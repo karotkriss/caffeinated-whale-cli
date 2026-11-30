@@ -866,8 +866,8 @@ _RULES: dict[str, tuple[str, str, str | None]] = {
 
 _ORDER = {BLOCKER: 0, DATA_LOSS: 1, UNVERIFIED: 2, NOTICE: 3}
 
-# The facts that matter only because a safety backup runs first. Under --no-backup
-# none runs: these are notices (``None`` drops the fact), every other rule stands.
+# The facts whose rule depends on a safety backup running first. Under --no-backup
+# none runs: these rules replace them (``None`` drops the fact), every other rule stands.
 _BACKUP_TOOLS = {" or ".join(TOOLS[0]), " or ".join(TOOLS[1])}
 _NO_BACKUP_RULES: dict[str, tuple[str, str, str | None] | None] = {
     "site.unreadable": (
@@ -882,6 +882,11 @@ _NO_BACKUP_RULES: dict[str, tuple[str, str, str | None] | None] = {
         None,
     ),
     "disk.low": None,
+    "disk.full": (
+        BLOCKER,
+        "only {free_mb} MiB free on the bench filesystem; the update would fail",
+        None,
+    ),
 }
 
 

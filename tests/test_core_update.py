@@ -1031,6 +1031,27 @@ class TestSafetyBackupAfterThePreflight:
         assert notes and "--no-backup" in notes[0]
         assert report.safety_backup == "skipped_no_backup" and report.safety_backup_sets == []
 
+    def test_an_aborted_core_update_still_reports_the_backup_it_took(
+        self, monkeypatch, wired, preflight_finds, captured
+    ):
+        preflight_finds()
+
+        def boom(container, cmd, **k):
+            if "migrate" in cmd:
+                raise KeyboardInterrupt
+            return 0, None
+
+        monkeypatch.setattr(core_update, "_stream_step", boom)
+        events = []
+
+        with pytest.raises(KeyboardInterrupt):
+            _update(apps=["frappe"], on_event=events.append)
+
+        (aborted,) = [e for e in events if isinstance(e, UpdateAborted)]
+        assert aborted.report.aborted is True
+        assert aborted.report.safety_backup == "taken"
+        assert aborted.report.safety_backup_sets == ["proj/a.localhost/x", "proj/b.localhost/x"]
+
     def test_a_bench_with_no_sites_records_that_no_backup_was_taken(
         self, monkeypatch, wired, preflight_finds, captured
     ):

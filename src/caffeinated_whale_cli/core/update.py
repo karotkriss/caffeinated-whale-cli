@@ -686,6 +686,7 @@ def _build_report(
     preflight_blocked: bool = False,
     data_loss_refused: bool = False,
     data_loss_apps: list[str] | None = None,
+    safety_backup: tuple[str, list[str]] | None = None,
     aborted: bool,
 ) -> UpdateReport:
     """Assemble the report and pre-compute ``ok``.
@@ -755,6 +756,8 @@ def _build_report(
         data_loss_apps=list(data_loss_apps or []),
         aborted=aborted,
         ok=ok,
+        safety_backup=safety_backup[0] if safety_backup else None,
+        safety_backup_sets=list(safety_backup[1]) if safety_backup else [],
     )
 
 
@@ -1351,7 +1354,7 @@ def _frappe_checks(
     with_deps: bool = False,
     dep_sources: dict[str, str] | None = None,
     sites_filter: list[str] | None = None,
-    before_change: Callable[[], None] = lambda: None,
+    before_change: Callable[[], tuple[str, list[str]] | None] = lambda: None,
     backup: bool = True,
     emit: OnEvent,
     warnings: list[Message],
@@ -1461,8 +1464,9 @@ def _frappe_checks(
         return outcome.findings if preflight else dependency
 
     findings, at_risk = assess(outcome)
+    safety_backup = None
     if with_deps and (force or not at_risk) and _installable(blocking()):
-        before_change()  # the install changes sites: the safety backup comes first
+        safety_backup = before_change()  # the install changes sites: the backup comes first
         _install_required(
             project_name,
             bench_path=bench_path,
@@ -1507,6 +1511,7 @@ def _frappe_checks(
         preflight_blocked=blocked,
         data_loss_refused=refused,
         data_loss_apps=at_risk_apps,
+        safety_backup=safety_backup,
         aborted=False,
     )
     return findings, at_risk_apps, Result(status=Status.WARNING, data=report, warnings=warnings)
@@ -1738,7 +1743,7 @@ def update(
         discarding: list[str] | None = None
         backed_up: list[tuple[str, list[str]]] = []
 
-        def before_change() -> None:
+        def before_change() -> tuple[str, list[str]] | None:
             # Once, after the checks passed and before the first change to a site (a
             # --with-deps install inside the checks, else the reset): every site's
             # stale locks are cleared (a held migrate lock refuses here, before any
@@ -1756,15 +1761,7 @@ def update(
                         frappe_container, project_name, bench_path, backup=backup, emit=emit
                     )
                 )
-
-        def with_backup(result: Result[UpdateReport]) -> Result[UpdateReport]:
-            if not backed_up or result.data is None:
-                return result
-            outcome, keys = backed_up[0]
-            report = dataclasses.replace(
-                result.data, safety_backup=outcome, safety_backup_sets=keys
-            )
-            return dataclasses.replace(result, data=report)
+            return backed_up[0] if backed_up else None
 
         if core_reset:
             findings, discarding, refusal = _frappe_checks(
@@ -1787,7 +1784,7 @@ def update(
                 warnings=warnings,
             )
             if refusal is not None:
-                return with_backup(refusal)
+                return refusal
             build = True  # a core update rebuilds assets, as bench's own update does
         elif dependency_checks:
             findings, refusal = _app_checks(
@@ -1807,27 +1804,26 @@ def update(
             if refusal is not None:
                 return refusal
 
-        before_change()
-        return with_backup(
-            _update_apps(
-                frappe_container,
-                project_name=project_name,
-                bench_path=bench_path,
-                apps=apps,
-                sites_filter=sites,
-                clear_cache=clear_cache,
-                clear_website_cache=clear_website_cache,
-                build=build,
-                skip_maintenance=skip_maintenance,
-                skip_requirements=skip_requirements,
-                no_recache=no_recache,
-                force=force,
-                core_reset=core_reset,
-                preflight_findings=findings,
-                discarding=discarding,
-                emit=emit,
-                warnings=warnings,
-            )
+        safety_backup = before_change()
+        return _update_apps(
+            frappe_container,
+            project_name=project_name,
+            bench_path=bench_path,
+            apps=apps,
+            sites_filter=sites,
+            clear_cache=clear_cache,
+            clear_website_cache=clear_website_cache,
+            build=build,
+            skip_maintenance=skip_maintenance,
+            skip_requirements=skip_requirements,
+            no_recache=no_recache,
+            force=force,
+            core_reset=core_reset,
+            preflight_findings=findings,
+            discarding=discarding,
+            emit=emit,
+            warnings=warnings,
+            safety_backup=safety_backup,
         )
 
 
@@ -1848,6 +1844,7 @@ def _update_apps(  # noqa: C901 - the state machine's phases are the function
     core_reset: bool = False,
     preflight_findings: list[PreflightFinding] | None = None,
     discarding: list[str] | None = None,
+    safety_backup: tuple[str, list[str]] | None = None,
     emit: OnEvent,
     warnings: list[Message],
 ) -> Result[UpdateReport]:
@@ -2409,6 +2406,7 @@ def _update_apps(  # noqa: C901 - the state machine's phases are the function
             requirements_cause=requirements_cause,
             app_imports=app_imports,
             resync=resync,
+            safety_backup=safety_backup,
             aborted=aborted and bool(sites_to_migrate),
         )
         if aborted:
