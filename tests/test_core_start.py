@@ -91,6 +91,41 @@ class TestLaunch:
         assert events[:2] == [(["kill", "-CONT", "1"], "root"), "reload"]
         assert frappe.signals == []
 
+    def test_start_restores_runtimes_a_failed_scale_left_behind(self, wire, monkeypatch):
+        from caffeinated_whale_cli.core import scale as core_scale
+
+        archive = "/workspace/.cwcli-scale-runtimes.tar"
+        calls = []
+
+        class Leftover(FakeContainer):
+            def exec_run(self, cmd, **kwargs):
+                if isinstance(cmd, list) and (cmd[:2] == ["rm", "-f"] or cmd[:1] == ["tar"]):
+                    calls.append(cmd)
+                    return (0, b"")
+                if isinstance(cmd, list) and cmd[:1] == ["sh"] and "test -f" in cmd[2]:
+                    return (0, b"present\n" if cmd[-1] == archive else b"")
+                return super().exec_run(cmd, **kwargs)
+
+        repaired = []
+        monkeypatch.setattr(
+            core_scale, "align_container_user_to_host", lambda *a, **k: (False, None)
+        )
+        monkeypatch.setattr(
+            core_scale,
+            "_repair_toolchains",
+            lambda container, paths, on_event, warnings: repaired.append(paths) or [],
+        )
+        wire(Leftover(ps="1 0 5 0.0 1000 /sbin/init\n", cwds={}))
+
+        result = core_start.start("proj")
+
+        assert result.status is Status.OK
+        assert calls == [
+            ["tar", "-C", "/home/frappe", "--skip-old-files", "-xf", archive],
+            ["rm", "-f", archive],
+        ]
+        assert repaired == [[resolvers.DEFAULT_BENCH_PATH]]
+
     def test_start_tolerates_a_failed_pid1_thaw(self, wire):
         from docker.errors import APIError
 

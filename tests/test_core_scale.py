@@ -471,15 +471,20 @@ class RuntimeContainer(FakeContainer):
     """A container holding runtimes the image does not bake: the bench's interpreter
     breaks on recreation and works again once the carried archive is extracted."""
 
-    def __init__(self, *, runtimes, tar_rc=0, untar_rc=0, **kwargs):
+    def __init__(self, *, runtimes, tar_rc=0, untar_rc=0, leftover=None, **kwargs):
         super().__init__(**kwargs)
         self.runtimes = runtimes
         self.tar_rc = tar_rc
         self.untar_rc = untar_rc
+        self.leftover = leftover
         self.calls = []
 
     def exec_run(self, cmd, workdir=None, environment=None, user=None):
         self.calls.append(list(cmd))
+        if cmd[0] == "sh" and "test -f" in cmd[2]:
+            return (0, b"present\n" if cmd[-1] == self.leftover else b"")
+        if cmd[:2] == ["rm", "-f"] and cmd[2] == self.leftover:
+            self.leftover = None
         if cmd[0] == "sh" and cmd[2] == core_scale._LIST_RUNTIMES:
             return (0, "\n".join(self.runtimes).encode())
         if cmd[0] == "tar" and "-cf" in cmd:
@@ -589,6 +594,57 @@ def test_runtime_listing_that_cannot_reach_docker_degrades_to_the_fallback(wirin
     assert "scale.runtimes_not_carried" in {w.code for w in result.warnings}
     assert len(wiring.recreate_calls) == 1
     assert len(wiring.start_calls) == 1
+
+
+def test_no_op_scale_restores_runtimes_a_failed_scale_left_behind(wiring):
+    archive = "/workspace/.cwcli-scale-runtimes.tar"
+    _one_v14_bench(wiring, leftover=archive)
+    wiring.container.broken = {"/workspace/bench0"}
+
+    result = core_scale.scale("proj", consent=True)
+
+    calls = wiring.container.calls
+    restore = ["tar", "-C", "/home/frappe", "--skip-old-files", "-xf", archive]
+    assert wiring.recreate_calls == []
+    assert wiring.align_calls == [True]
+    assert calls.index(restore) < calls.index(["rm", "-f", archive])
+    assert wiring.container.leftover is None
+    assert wiring.container.broken == set()
+    assert wiring.pyenv_calls == []
+    assert result.data.toolchain_repaired == []
+
+
+def test_leftover_archive_that_cannot_be_extracted_is_kept_and_repaired(wiring):
+    archive = "/workspace/.cwcli-scale-runtimes.tar"
+    _one_v14_bench(wiring, leftover=archive, untar_rc=2)
+    wiring.container.broken = {"/workspace/bench0"}
+
+    result = core_scale.scale("proj", consent=True)
+
+    assert wiring.container.leftover == archive
+    assert wiring.pyenv_calls == ["3.10"]
+    assert result.data.toolchain_repaired == ["/workspace/bench0"]
+
+
+def test_scale_without_a_leftover_archive_does_not_restore(wiring):
+    _one_v14_bench(wiring)
+
+    core_scale.scale("proj", consent=True)
+
+    assert not any("-xf" in c for c in wiring.container.calls)
+    assert wiring.align_calls == []
+
+
+def test_container_not_running_hint_names_the_retries_that_restore(wiring, monkeypatch):
+    _one_v14_bench(wiring)
+    monkeypatch.setattr(core_scale, "_wait_for_frappe_running", lambda *a, **k: False)
+
+    with pytest.raises(CwcliError) as exc:
+        core_scale.scale("proj", to=7, consent=True)
+
+    assert exc.value.code == "scale.container_not_running"
+    assert "/workspace/.cwcli-scale-runtimes.tar" in exc.value.hint
+    assert "'cwcli scale proj'" in exc.value.hint and "'cwcli start proj'" in exc.value.hint
 
 
 def test_failed_extraction_keeps_the_only_copy_of_the_runtimes(wiring):

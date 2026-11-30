@@ -295,6 +295,11 @@ _LIST_RUNTIMES = (
 _CARRY_NAME = ".cwcli-scale-runtimes.tar"
 
 
+def _carry_path(bench_paths: list[str]) -> str:
+    # The bench's parent is the workspace bind mount, the one place that survives.
+    return posixpath.join(posixpath.dirname(bench_paths[0].rstrip("/")), _CARRY_NAME)
+
+
 def _list_runtimes(output) -> set[str]:
     return {line.strip() for line in _decode(output).splitlines() if line.strip()}
 
@@ -328,8 +333,7 @@ def _carry_out_runtimes(
         return None
     if not extra:
         return None
-    # The bench's parent is the workspace bind mount, the one place that survives.
-    archive = posixpath.join(posixpath.dirname(bench_paths[0].rstrip("/")), _CARRY_NAME)
+    archive = _carry_path(bench_paths)
     _emit(on_event, f"Saving the installed runtimes across the recreation: {', '.join(extra)}")
     try:
         exit_code, output = container.exec_run(
@@ -387,6 +391,31 @@ def _restore_runtimes(container, archive: str, warnings: list[Message]) -> None:
         warnings.append(
             Message("scale.runtimes_archive_left", f"Could not remove {archive}; delete it.")
         )
+
+
+def restore_leftover_runtimes(
+    container, bench_paths: list[str], on_event: OnEvent | None, warnings: list[Message]
+) -> list[str]:
+    """Restore the runtimes archive a scale that failed after its recreation left
+    beside the benches, then repair any bench still broken.
+
+    A no-op returning ``[]`` when no archive is there; otherwise returns the bench
+    paths the repair re-installed. Called by ``scale`` (no-op path included) and
+    ``core.start``, the two retries the failure hint names.
+    """
+    archive = _carry_path(bench_paths)
+    try:
+        _, output = container.exec_run(["sh", "-c", 'test -f "$1" && echo present', "sh", archive])
+    except Exception:  # noqa: BLE001 - an unreadable workspace is not a leftover
+        return []
+    if _decode(output).strip() != "present":
+        return []
+    _emit(on_event, f"Restoring the runtimes a previous scale saved to {archive}")
+    _, remap_err = align_container_user_to_host(container, chown_home=True, bench_paths=bench_paths)
+    if remap_err:
+        warnings.append(Message("scale.uid_align_failed", remap_err))
+    _restore_runtimes(container, archive, warnings)
+    return _repair_toolchains(container, bench_paths, on_event, warnings)
 
 
 def _python_ok(container, bench_path: str) -> bool:
@@ -463,6 +492,13 @@ def _repair_toolchains(
                 )
             )
     return repaired
+
+
+def _saved_runtimes_hint(project_name: str, archive: str) -> str:
+    return (
+        f"The installed runtimes were saved to {archive}; once the frappe container "
+        f"runs, 'cwcli scale {project_name}' or 'cwcli start {project_name}' restores them."
+    )
 
 
 def _init_noop(_event) -> None:
@@ -557,7 +593,9 @@ def scale(
         )
 
     warnings: list[Message] = []
-    toolchain_repaired: list[str] = []
+    toolchain_repaired = restore_leftover_runtimes(
+        frappe_container, bench_paths, on_event, warnings
+    )
     benches_restarted = 0
 
     if expanded:
@@ -598,7 +636,7 @@ def scale(
             compose_path.write_text(compose_text)
             # The old container may already be gone; then the archive is the only copy.
             if carried and not _remove_archive(frappe_container, carried):
-                exc.hint = f"The installed runtimes were saved to {carried} in the workspace."
+                exc.hint = _saved_runtimes_hint(project_name, carried)
             raise
 
         if not _wait_for_frappe_running(project_name):
@@ -607,11 +645,7 @@ def scale(
                 "scale.container_not_running",
                 f"The frappe container for '{project_name}' did not come back up after "
                 "recreation.",
-                hint=(
-                    f"The installed runtimes were saved to {carried} in the workspace."
-                    if carried
-                    else None
-                ),
+                hint=_saved_runtimes_hint(project_name, carried) if carried else None,
             )
         # Re-resolve: the old handle points at the destroyed container.
         frappe_container = core_docker.get_frappe_container(project_name)
@@ -628,7 +662,7 @@ def scale(
             _emit(on_event, "Restoring the saved runtimes")
             _restore_runtimes(frappe_container, carried, warnings)
 
-        toolchain_repaired = _repair_toolchains(frappe_container, bench_paths, on_event, warnings)
+        toolchain_repaired += _repair_toolchains(frappe_container, bench_paths, on_event, warnings)
 
         _emit(on_event, "Relaunching every bench's dev processes")
         for bench_path in bench_paths:

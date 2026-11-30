@@ -316,6 +316,10 @@ def _start_bench(
         warnings.append(Message("start.uid_align_failed", remap_err))
     emit(StartStepEnd(phase="ownership", status="warning" if remap_err else "ok"))
 
+    from .scale import restore_leftover_runtimes
+
+    restore_leftover_runtimes(frappe_container, [resolved_path], None, warnings)
+
     # Persistent credential bridge (opt-in): wire this instance in on every launch
     # - the same cheap per-launch fixup slot as the uid re-align above, so a
     # container recreation self-heals. Gated on the feature being enabled and
