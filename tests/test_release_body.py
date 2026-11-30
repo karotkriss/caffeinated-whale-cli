@@ -65,10 +65,12 @@ def rendered(tmp_path):
 
     _git(repo, "init", "-q", "-b", "main")
     # Local config wins over the developer's global/system git config, so a
-    # machine with `commit.gpgsign=true` and no available signing agent can't
-    # fail this throwaway repo's commit (the tests/e2e/test_apps_wrong_copy_e2e.py
+    # machine with `commit.gpgsign=true` or `tag.gpgsign=true` (which turns a
+    # lightweight tag into an annotated one that needs a message) can't fail this
+    # throwaway repo's commit or tags (the tests/e2e/test_apps_wrong_copy_e2e.py
     # precedent).
     _git(repo, "config", "commit.gpgsign", "false")
+    _git(repo, "config", "tag.gpgsign", "false")
     _git(repo, "config", "user.email", "t@example.com")
     _git(repo, "config", "user.name", "t")
     (repo / "CHANGELOG.md").write_text("# Changelog\n")
