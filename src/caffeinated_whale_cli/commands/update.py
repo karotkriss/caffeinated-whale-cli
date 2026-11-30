@@ -33,6 +33,7 @@ from ..core import update_preflight
 from ..core.envelope import Status
 from ..core.errors import CwcliError
 from ..core.update import (
+    SafetyBackupDone,
     UpdateAborted,
     UpdateOutput,
     UpdatePreflight,
@@ -61,6 +62,12 @@ _PHASES = {
             "would discard"
         ),
         "spinner": "Checking apps for local work...",
+    },
+    "safety_backup_site": {
+        "header": "[bold green]→[/bold green] Backing up site: [cyan]{item}[/cyan]",
+        "spinner": "Backing up site: {item} ({index}/{total})",
+        "ok": "[bold green]✓[/bold green] {message}",
+        "failed": "[bold red]✗[/bold red] The backup of '{item}' did not verify",
     },
     "pull": {
         "header": "[bold green]→[/bold green] Updating app: [cyan]{item}[/cyan]",
@@ -180,6 +187,9 @@ class _Renderer:
             self._on_output(event)
         elif isinstance(event, UpdateStepEnd):
             self._on_end(event)
+        elif isinstance(event, SafetyBackupDone):
+            self._stop_spinner()
+            console.print(f"[bold green]✓[/bold green] Safety backup: {event.message}")
         elif isinstance(event, UpdatePreflight):
             # Rendered now, before the reset starts: a data-loss warning printed
             # after bench has run would warn about nothing.
@@ -769,6 +779,7 @@ def run_app_update(
     fix_branches: bool = False,
     with_deps: bool = False,
     dep_sources: dict[str, str] | None = None,
+    no_backup: bool = False,
     yes: bool = False,
     sites: list[str] | None = None,
     json_output: bool = False,
@@ -832,6 +843,7 @@ def run_app_update(
             fix_branches=fix_branches,
             with_deps=with_deps,
             dep_sources=dep_sources or None,
+            backup=not no_backup,
             auto_start=yes,
             on_event=renderer,
         )
@@ -902,6 +914,12 @@ NO_PREFLIGHT_HELP = (
     "reset (app remotes and branches, sites, services, migrate locks). Use when a check is "
     "a false positive; bench then fails wherever it fails. The check for local work "
     "the reset would discard still runs; only --force passes it."
+)
+
+NO_BACKUP_HELP = (
+    "Updating frappe or erpnext: do not back up the sites before the update (bench "
+    "update's own --no-backup). By default every site of the bench is backed up to the "
+    "backup store after the preflight passes and before anything changes."
 )
 
 FORCE_HELP = (
@@ -1049,6 +1067,7 @@ def update(
     ),
     fix_branches: bool = typer.Option(False, "--fix-branches", help=FIX_BRANCHES_HELP),
     with_deps: bool = typer.Option(False, "--with-deps", help=UPDATE_WITH_DEPS_HELP),
+    no_backup: bool = typer.Option(False, "--no-backup", help=NO_BACKUP_HELP),
     yes: bool = typer.Option(
         False, "--yes", "-y", help="Auto-start stopped containers without prompting."
     ),
@@ -1093,6 +1112,7 @@ def update(
         no_preflight=no_preflight,
         fix_branches=fix_branches,
         with_deps=with_deps is True,
+        no_backup=no_backup is True,
         yes=yes,
         sites=sites,
     )

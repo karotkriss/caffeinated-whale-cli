@@ -139,8 +139,9 @@ function next() {
             <Checkbox v-model="v.skip_requirements" label="Skip reinstalling Python requirements before migrating" />
             <Checkbox v-if="can('admin')" v-model="v.force" label="Force: discard uncommitted and unpushed app work, re-own app repos" />
             <Checkbox v-model="v.fix_branches" label="Switch apps whose dependencies do not fit this bench to the matching version branch first" />
+            <Checkbox v-model="v.no_backup" label="No backup: do not back up the sites before a frappe or erpnext update" />
           </div>
-          <Alert theme="blue" title="Preflight runs first" description="Dirty trees, branch drift, and data-loss risks are collected and shown together. A blocker stops the update. A frappe update refuses when an app has uncommitted or unpushed work unless Force is ticked, which discards that work permanently." />
+          <Alert theme="blue" title="Preflight runs first" description="Dirty trees, branch drift, and data-loss risks are collected and shown together. A blocker stops the update before any site is backed up. A frappe or erpnext update then backs up every site of the bench unless No backup is ticked. A frappe update refuses when an app has uncommitted or unpushed work unless Force is ticked, which discards that work permanently." />
           <FormControl v-if="forceTarget" v-model="typed" :label="`Type ${forceTarget} to confirm`" autocomplete="off" />
         </div>
 

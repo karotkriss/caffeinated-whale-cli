@@ -930,9 +930,10 @@ class TestFrappePreflight:
             for e in events
             if isinstance(e, (UpdateStepStart, UpdatePreflight))
         ]
-        assert phases[:3] == [
+        assert phases[:4] == [
             ("UpdateStepStart", "preflight"),
             ("UpdatePreflight", None),
+            ("UpdateStepStart", "safety_backup"),  # only after the preflight passed
             ("UpdateStepStart", "unlock_all"),
         ]
         preflight_event = next(e for e in events if isinstance(e, UpdatePreflight))
@@ -957,6 +958,96 @@ class TestFrappePreflight:
 
 
 # --------------------------------------------------- the frappe data-loss guard
+
+
+class TestSafetyBackupAfterThePreflight:
+    """A core update backs every site up only AFTER its preflight passed: a blocker
+    (a staging server: an app's remote failing authentication, reported after 20
+    minutes of backing up 22 sites) refuses in seconds, before the first backup."""
+
+    @pytest.fixture()
+    def captured(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            core_update, "_cached_bench_sites", lambda project, path: ["a.localhost", "b.localhost"]
+        )
+
+        def capture(project, *, site, bench_path, with_files, reason, on_event):
+            calls.append((site, bench_path, reason))
+            bset = types.SimpleNamespace(key=f"{project}/{site}/x", verified=True, checks=[])
+            return Result(status=Status.OK, data=bset)
+
+        monkeypatch.setattr(core_update.backup_store, "capture", capture)
+        return calls
+
+    def test_a_blocker_ends_the_update_before_the_first_backup(
+        self, wired, preflight_finds, captured
+    ):
+        preflight_finds(_finding(update_preflight.BLOCKER, "git.remote_unreachable", "gealicense"))
+        events = []
+
+        report = _update(apps=["frappe"], on_event=events.append).data
+
+        assert report.preflight_blocked is True and report.ok is False
+        assert captured == []
+        assert not any(getattr(e, "phase", "").startswith("safety_backup") for e in events)
+
+    def test_a_passed_preflight_backs_every_site_up_before_anything_moves(
+        self, wired, preflight_finds, captured
+    ):
+        preflight_finds()
+        events = []
+
+        report = _update(apps=["frappe"], on_event=events.append).data
+
+        assert report.ok is True
+        assert captured == [
+            ("a.localhost", BENCH, "before-core-update"),
+            ("b.localhost", BENCH, "before-core-update"),
+        ]
+        kinds = [(type(e).__name__, getattr(e, "phase", None)) for e in events]
+        assert kinds.index(("UpdatePreflight", None)) < kinds.index(
+            ("UpdateStepStart", "safety_backup")
+        )
+        assert kinds.index(("SafetyBackupDone", None)) < kinds.index(
+            ("UpdateStepStart", "unlock_all")
+        )
+        done = next(e for e in events if isinstance(e, core_update.SafetyBackupDone))
+        assert done.sets == ["proj/a.localhost/x", "proj/b.localhost/x"]
+
+    def test_no_backup_skips_it_and_says_so(self, wired, preflight_finds, captured):
+        preflight_finds()
+        events = []
+
+        report = _update(apps=["frappe"], backup=False, on_event=events.append).data
+
+        assert report.ok is True and captured == []
+        notes = [e.message for e in events if getattr(e, "phase", None) == "safety_backup"]
+        assert notes and "--no-backup" in notes[0]
+
+    def test_an_unverified_set_stops_the_update_with_nothing_changed(
+        self, monkeypatch, wired, preflight_finds, captured
+    ):
+        preflight_finds()
+        monkeypatch.setattr(
+            core_update.backup_store,
+            "capture",
+            lambda project, **k: Result(
+                status=Status.WARNING,
+                data=types.SimpleNamespace(key="k", verified=False, checks=[]),
+            ),
+        )
+
+        with pytest.raises(CwcliError) as exc:
+            _update(apps=["frappe"])
+
+        assert exc.value.code == "backups.safety_failed"
+        assert not any("git reset --hard" in str(c) for c in wired.calls)
+
+    def test_a_non_core_update_takes_no_backup(self, wired, captured):
+        _update(apps=["payments"])
+
+        assert captured == []
 
 
 class TestFrappeDataLossGuard:
@@ -1055,6 +1146,21 @@ class TestFrappeDataLossGuard:
         finding = next(f for f in report.preflight if f.app == "payments")
         assert finding.severity == update_preflight.NOTICE
         assert "not touched by a core update" in finding.message
+
+    def test_another_app_s_unpushed_commits_read_as_one_clean_notice(self, wired, preflight_finds):
+        unpushed = dataclasses.replace(
+            _finding(update_preflight.DATA_LOSS, "git.unpushed", "payments"),
+            message="1 commit(s) on 'version-16' exist nowhere else (no remote, branch or tag) "
+            "and would be DISCARDED by the reset",
+        )
+        preflight_finds(unpushed)
+
+        finding = next(f for f in _update(apps=["frappe"]).data.preflight if f.app == "payments")
+
+        assert finding.message == (
+            "1 commit(s) on 'version-16' exist nowhere else (no remote, branch or tag) - "
+            "not touched by a core update (only frappe is reset)"
+        )
 
     def test_force_never_passes_a_blocker(self, wired, preflight_finds):
         preflight_finds(

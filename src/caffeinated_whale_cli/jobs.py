@@ -1083,24 +1083,6 @@ def _copy_offsite_if_configured(project: str, captured: Result, emit: _Recorder)
     return Result(status=captured.status, data=updated, warnings=captured.warnings)
 
 
-def _bench_sites_from_cache(project: str, bench: str | None) -> tuple[str, list[str]]:
-    """The resolved bench path and its cached site names (the fan-out a core update hits)."""
-    from .core import inspect as core_inspect
-    from .utils import db_utils
-
-    bench_result = core_inspect.resolve_bench_with_fallback(project, bench, None)
-    bench_path = bench_result.data or ""
-    sites: list[str] = []
-    try:
-        data = db_utils.get_cached_project_data(project) or {}
-    except Exception:
-        data = {}
-    for row in data.get("bench_instances") or []:
-        if row.get("path") == bench_path:
-            sites = [str(s.get("name")) for s in row.get("sites") or [] if s.get("name")]
-    return bench_path, sites
-
-
 def _capture_or_stop(
     project: str, bench: str | None, site: str, reason: str, emit: _Recorder
 ) -> str:
@@ -1119,26 +1101,6 @@ def _capture_or_stop(
             hint="Fix the backup first (see Backups), then run this again.",
         )
     return bset.key
-
-
-def _safety_backups(project: str, bench: str | None, emit: _Recorder) -> None:
-    """One verified set per site of the bench before a core (frappe/erpnext) update."""
-    bench_path, sites = _bench_sites_from_cache(project, bench)
-    if not sites:
-        emit.lifecycle("safety_backup", "No cached sites on this bench; no safety backup taken.")
-        return
-    emit.lifecycle(
-        "safety_backup",
-        f"Core update: backing up {len(sites)} site{'s' if len(sites) != 1 else ''} first "
-        f"({', '.join(sites)}); bench update itself runs with --no-backup.",
-    )
-    keys = [_capture_or_stop(project, bench, site, "before-core-update", emit) for site in sites]
-    emit.lifecycle(
-        "safety_backup_done",
-        f"{len(keys)} verified set{'s' if len(keys) != 1 else ''} in the store; "
-        "'Roll back to before this' on this job restores them.",
-        sets=keys,
-    )
 
 
 def _backup_first(
@@ -1780,15 +1742,11 @@ def _dispatch(
         )
         return _refresh_after_apps(project, install_result, emit)
     if verb == "apps-update":
-        update_apps = [str(app) for app in args.get("apps") or []]
-        if any(a in ("frappe", "erpnext") for a in update_apps) and args.get("safety_backup", True):
-            # Captain decision 5: an automatic backup ONLY before a core update, and the
-            # only one (bench update runs with --no-backup). A site whose set does not
-            # verify stops the update before anything moves.
-            _safety_backups(project, bench, emit)
+        # Captain decision 5: an automatic backup ONLY before a core update, taken by
+        # the core after its preflight passed; `no_backup` is the form's opt-out.
         return core_update.update(
             project,
-            update_apps,
+            [str(app) for app in args.get("apps") or []],
             bench=bench,
             sites=[str(value) for value in args.get("sites") or []] or None,
             clear_cache=bool(args.get("clear_cache")),
@@ -1803,6 +1761,7 @@ def _dispatch(
             fix_branches=bool(args.get("fix_branches")),
             with_deps=args.get("with_deps") is True,
             dep_sources=_dep_sources(args),
+            backup=args.get("no_backup") is not True,
             on_event=emit,
         )
     if verb == "backup":

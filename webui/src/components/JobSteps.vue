@@ -48,6 +48,16 @@ const steps = computed(() => {
       continue
     }
     current.events.push(event)
+    if (type === 'update_preflight' && ['preflight', 'local_work'].includes(current.key)) {
+      // The preflight's own verdict closes its step, so its row shows the result and its duration.
+      const blocked = event.data?.blocked === true
+      current.ended = event.at
+      current.ok = !blocked
+      current.status = blocked ? 'failed' : 'ok'
+      current.title = `${current.key === 'preflight' ? 'Preflight' : 'Local work check'} ${blocked ? 'blocked the update' : 'passed'}${event.data?.summary ? `: ${event.data.summary}` : ''}`
+      current = null
+      continue
+    }
     if (type.endsWith('_step_end') || type === 'job_finished' || type.endsWith('_done')) {
       current.ended = event.at
       // A lifecycle event (job_finished) carries its verdict inside data.

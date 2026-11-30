@@ -13,10 +13,13 @@ import pytest
 
 from caffeinated_whale_cli import jobs
 from caffeinated_whale_cli.core import accounts, schedules, supervision
+from caffeinated_whale_cli.core import update as core_update_mod
 from caffeinated_whale_cli.core.envelope import Choice, Result, Status
 from caffeinated_whale_cli.core.errors import CwcliError
 from caffeinated_whale_cli.core.update import UpdatePreflight
 from caffeinated_whale_cli.core.update_preflight import DATA_LOSS, PreflightFinding
+
+from .test_core_update import preflight_finds, wired  # noqa: F401 - shared fakes
 
 _real_discover_stack = supervision.discover_stack
 
@@ -574,7 +577,6 @@ def test_apps_update_uses_the_cli_preflight_and_records_its_findings(fake_spawn,
         return Result(status=Status.OK, data={"ok": True})
 
     monkeypatch.setattr(jobs.core_update, "update", update)
-    monkeypatch.setattr(jobs, "_safety_backups", lambda *a, **k: None)  # pinned on its own below
     recorder = jobs._Recorder(record["id"], [])
 
     result = jobs._dispatch(
@@ -1243,68 +1245,77 @@ def test_a_failed_report_records_no_cause_from_earlier_output(fake_spawn, monkey
     assert jobs.read_job(succeeded["id"])["cause"] is None
 
 
-def test_a_core_update_takes_the_safety_backup_first_and_a_failed_one_stops_it(
-    fake_spawn, monkeypatch
-):
-    """Captain decision 5 (2026-10-27): the ONE automatic backup is the one before a core
-    update, taken by cwcli's store before `core.update` runs; a set that does not verify
-    stops the update before anything moves. A non-core update takes none."""
-    order = []
-    monkeypatch.setattr(
-        jobs,
-        "_bench_sites_from_cache",
-        lambda project, bench: ("/workspace/frappe-bench", ["a.localhost", "b.localhost"]),
-    )
-
-    class _Set:
-        def __init__(self, site, ok):
-            self.key, self.verified, self.checks, self.site = f"p/{site}/x", ok, [], site
-
-    def capture(project, *, site, bench, with_files, reason, on_event):
-        order.append(("capture", site, reason))
-        return Result(status=Status.OK, data=_Set(site, ok=True))
+def test_apps_update_backs_up_through_the_core_unless_no_backup_is_ticked(fake_spawn, monkeypatch):
+    """Captain decision 5: the one automatic backup is the one before a core update. The
+    core takes it AFTER its preflight passed (tests/test_core_update.py pins the order);
+    the job only forwards the form's `no_backup` opt-out, and records what the core
+    narrates - the opt-out notice, and the verified sets 'Roll back' reads."""
+    seen = []
 
     def update(project, apps, **kwargs):
-        order.append(("update", tuple(apps)))
+        seen.append(kwargs["backup"])
+        on_event = kwargs["on_event"]
+        if kwargs["backup"]:
+            on_event(core_update_mod.SafetyBackupDone(sets=["p/a/x"], message="1 verified set"))
+        else:
+            on_event(core_update_mod.UpdateStepStart(phase="safety_backup", message="--no-backup"))
         return Result(status=Status.OK, data={"ok": True})
 
-    monkeypatch.setattr(jobs.core_backup_store, "capture", capture)
     monkeypatch.setattr(jobs.core_update, "update", update)
-    record = jobs.create_job("apps-update", {"project": "p1", "bench": "0"}, {"apps": ["frappe"]})
-    jobs._dispatch(
-        "apps-update", record["target"], record["args"], True, {}, jobs._Recorder(record["id"], [])
+    cases = (
+        ("p1", {"apps": ["frappe"]}, True),
+        ("p2", {"apps": ["frappe"], "no_backup": True}, False),
     )
-    assert order == [
-        ("capture", "a.localhost", "before-core-update"),
-        ("capture", "b.localhost", "before-core-update"),
-        ("update", ("frappe",)),
-    ]
+    for project, args, backup in cases:
+        record = jobs.create_job("apps-update", {"project": project, "bench": "0"}, args)
+        recorder = jobs._Recorder(record["id"], [])
+        jobs._dispatch("apps-update", record["target"], record["args"], True, {}, recorder)
+        recorder.flush()
+        events = jobs.read_job(record["id"], include_events=True)["events"]
+        if backup:
+            assert events[-1]["type"] == "safety_backup_done"
+            assert events[-1]["data"]["sets"] == ["p/a/x"]
+        else:
+            assert events[-1]["phase"] == "safety_backup"
+            assert events[-1]["message"] == "--no-backup"
+    assert seen == [True, False]
 
-    order.clear()
-    record = jobs.create_job("apps-update", {"project": "p2", "bench": "0"}, {"apps": ["hrms"]})
-    jobs._dispatch(
-        "apps-update", record["target"], record["args"], True, {}, jobs._Recorder(record["id"], [])
-    )
-    assert order == [("update", ("hrms",))]
 
-    order.clear()
+def test_a_preflight_blocker_ends_the_update_job_before_the_first_backup(
+    fake_spawn, monkeypatch, wired, preflight_finds  # noqa: F811 - the shared fakes
+):
+    """The Update apps job runs the real core: an app remote failing authentication is
+    reported in seconds, and no site of the bench is backed up first."""
+    from caffeinated_whale_cli.core import update_preflight
+
+    monkeypatch.setattr(core_update_mod, "_dependency_facts", lambda *a, **k: [])
+    cached = {"bench_instances": [{"path": "/workspace/frappe-bench", "sites": [{"name": "a"}]}]}
+    monkeypatch.setattr(core_update_mod.db_utils, "get_cached_project_data", lambda p: cached)
     monkeypatch.setattr(
         jobs.core_backup_store,
         "capture",
-        lambda project, **k: Result(status=Status.WARNING, data=_Set(k["site"], ok=False)),
+        lambda *a, **k: pytest.fail("a site was backed up before the preflight refused"),
     )
-    record = jobs.create_job("apps-update", {"project": "p3", "bench": "0"}, {"apps": ["erpnext"]})
-    with pytest.raises(CwcliError) as exc:
-        jobs._dispatch(
-            "apps-update",
-            record["target"],
-            record["args"],
-            True,
-            {},
-            jobs._Recorder(record["id"], []),
+    preflight_finds(
+        update_preflight.PreflightFinding(
+            severity=update_preflight.BLOCKER,
+            code="git.remote_unreachable",
+            app="gealicense",
+            site=None,
+            message="remote 'upstream' is unreachable (authentication failed)",
+            remedy=None,
         )
-    assert exc.value.code == "backups.safety_failed"
-    assert order == []  # the update never ran
+    )
+    record = jobs.create_job("apps-update", {"project": "proj"}, {"apps": ["frappe"]})
+
+    recorder = jobs._Recorder(record["id"], [])
+    result = jobs._dispatch("apps-update", record["target"], record["args"], True, {}, recorder)
+    recorder.flush()
+
+    assert result.data.preflight_blocked is True
+    events = jobs.read_job(record["id"], include_events=True)["events"]
+    assert [e.get("phase") for e in events][:1] == ["preflight"]
+    assert events[-1]["type"] == "update_preflight" and events[-1]["data"]["blocked"] is True
 
 
 def test_a_self_update_worker_with_the_daemon_context_schedules_the_ui_restart(

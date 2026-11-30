@@ -47,6 +47,7 @@ from . import deps_ui
 from .update import (
     FIX_BRANCHES_HELP,
     FORCE_HELP,
+    NO_BACKUP_HELP,
     NO_PREFLIGHT_HELP,
     SKIP_REQUIREMENTS_HELP,
     UPDATE_WITH_DEPS_HELP,
@@ -704,6 +705,7 @@ def update_apps(
     fix_branches: bool = typer.Option(False, "--fix-branches", help=FIX_BRANCHES_HELP),
     with_deps: bool = typer.Option(False, "--with-deps", help=UPDATE_WITH_DEPS_HELP),
     dep_source: list[str] = typer.Option(None, "--dep-source", help=deps_ui.DEP_SOURCE_HELP),
+    no_backup: bool = typer.Option(False, "--no-backup", help=NO_BACKUP_HELP),
     json_output: bool = typer.Option(False, "--json", help="Output as JSON."),
     yes: bool = typer.Option(
         False, "--yes", "-y", help="Auto-start stopped containers without prompting."
@@ -716,13 +718,16 @@ def update_apps(
     its remote branch (never bench's bench-wide 'bench update --reset'), every site's
     stale locks are cleared first and listed, the bench's requirements are
     reinstalled, and every affected site migrates under the per-site maintenance
-    lifecycle. A preflight runs first and refuses, with nothing changed, when the
+    lifecycle. A preflight runs first and refuses, in seconds and with nothing changed
+    or backed up, when the
     update would certainly fail late (an app on a branch its remote lacks, an
     unreachable remote, a detached HEAD, a site that cannot be opened, a held
     migrate lock, ...). It also refuses when the core app holds uncommitted changes
     or unpushed commits the reset would discard; --force accepts that loss, and
-    --no-preflight does not skip this check. This is what the deprecated
-    'cwcli update' now delegates to.
+    --no-preflight does not skip this check. Once the preflight passes, every site
+    of the bench is backed up to the backup store before anything changes;
+    --no-backup skips that. This is what the deprecated 'cwcli update' now
+    delegates to.
 
     Before any site migrates, every update reinstalls the bench's Python requirements
     for every app ('bench setup requirements --python'), so a package the new code
@@ -755,6 +760,7 @@ def update_apps(
         fix_branches=fix_branches,
         with_deps=with_deps is True,
         dep_sources=deps_ui.parse_dep_sources(dep_source if isinstance(dep_source, list) else None),
+        no_backup=no_backup is True,
         yes=yes,
         sites=sites,
         json_output=json_output,
