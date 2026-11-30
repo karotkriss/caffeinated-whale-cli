@@ -9,6 +9,7 @@ vacuum commands for root). No Docker: containers and the docker client are fakes
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -400,6 +401,12 @@ class TestBenchLogs:
         }
         assert result.data["freed_bytes"] == 307
 
+    # The listing script runs in the Debian frappe container, so only GNU `stat -c` is a
+    # faithful oracle; BSD stat (macOS) rejects `-c` and the listing reads as unreadable.
+    @pytest.mark.skipif(
+        subprocess.run(["stat", "--version"], capture_output=True).returncode != 0,
+        reason="needs GNU stat, as in the frappe container",
+    )
     def test_listing_a_real_bench_tree_reads_site_logs_and_fails_on_a_missing_dir(self, tmp_path):
         import subprocess
 

@@ -9,6 +9,7 @@ these tests need no root).
 
 import os
 import stat
+import sys
 
 import pytest
 
@@ -80,6 +81,9 @@ class TestSharedModeGate:
         assert shared_home.file_mode(0o600) == 0o660
         assert shared_home.socket_mode() == 0o660
 
+    # Shared mode targets Linux hosts; macOS drops a directory's setgid bit on chmod
+    # (BSD directories always pass their group down anyway).
+    @pytest.mark.skipif(sys.platform == "darwin", reason="macOS drops setgid on directories")
     def test_secure_dir_applies_setgid_in_shared_mode(self, marker, tmp_path, monkeypatch):
         # chgrp to our own gid so os.chown(-1, gid) succeeds without root.
         monkeypatch.setattr(shared_home, "gid", lambda: os.getgid())

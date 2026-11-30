@@ -497,7 +497,9 @@ def _restart_daemon(svc: Service, version: str) -> ServiceRestart:
         if pid_file is not None and daemon_identity.is_running(pid_file)
         else None
     )
-    if pid is None or _same_process(pid, svc.started):
+    # Only the old pid can be the old process; a start time alone can collide (ps is
+    # second-grained on macOS).
+    if pid is None or (pid == svc.pid and _same_process(pid, svc.started)):
         return _result(svc, False, None, "not running after the restart")
     return _result(svc, True, pid, "running on the new version")
 

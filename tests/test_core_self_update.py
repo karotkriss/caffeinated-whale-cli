@@ -207,7 +207,7 @@ class TestUpgrade:
 
 
 @pytest.fixture()
-def daemons(tmp_path, monkeypatch):
+def daemons(tmp_path, monkeypatch, real_process_start_time):
     """Real sleep processes recorded in pid files the way cwcli's daemons do."""
     monkeypatch.setenv("CWCLI_HOME", str(tmp_path / "home"))
     run = tmp_path / "home" / "run"
