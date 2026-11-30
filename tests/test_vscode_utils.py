@@ -104,8 +104,9 @@ class TestOpenInVscodeCursorDevContainersResilience:
         def fake_run(cmd, **kw):
             if "--list-extensions" in cmd:
                 list_calls["n"] += 1
-                if list_calls["n"] < 2:
-                    # The first dev-containers check has not seen its id yet.
+                if list_calls["n"] < 3:
+                    # Docker-extension check (call 1), then the first dev-containers
+                    # check (call 2): neither has seen the dev containers id yet.
                     return subprocess.CompletedProcess(cmd, 0, stdout=DOCKER_EXT_LISTED, stderr="")
                 # Recheck after the failed install: it really is there.
                 return subprocess.CompletedProcess(
@@ -172,33 +173,6 @@ class TestOpenInVscodeCursorDevContainersResilience:
         assert exc_info.value.exit_code == 1
         err = capsys.readouterr().err
         assert "Cannot open without the Dev Containers extension" in err
-        assert "Docker extension" not in err
-
-    def test_never_installs_the_docker_extension(self, monkeypatch, capsys):
-        """Attaching needs only Dev Containers: no Docker extension install or wording."""
-        calls = []
-
-        def fake_run(cmd, **kw):
-            calls.append(cmd)
-            if "--list-extensions" in cmd:
-                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-            if "--install-extension" in cmd:
-                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-            if "docker" in cmd and "inspect" in cmd:
-                return _docker_inspect_ok(cmd)
-            if "--folder-uri" in cmd:
-                return _folder_uri_ok(cmd)
-            raise AssertionError(f"unexpected command: {cmd}")
-
-        monkeypatch.setattr(vscode_utils.subprocess, "run", fake_run)
-
-        vscode_utils.open_in_vscode("code", "proj-frappe-1", "/workspace/dev/frappe-bench")
-
-        installed = [
-            c[c.index("--install-extension") + 1] for c in calls if "--install-extension" in c
-        ]
-        assert installed == ["ms-vscode-remote.remote-containers"]
-        assert "Docker extension" not in capsys.readouterr().err
 
     def test_vscode_path_unchanged(self, monkeypatch):
         """VS Code (non-Cursor) still works via the Microsoft id, untouched."""

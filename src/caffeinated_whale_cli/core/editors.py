@@ -52,6 +52,7 @@ EDITOR_INSTALL_URLS = {
 
 # Cursor aliases the Microsoft Dev Containers extension id to its own publisher id.
 DEV_CONTAINERS_EXTENSION_IDS = ("ms-vscode-remote.remote-containers", "anysphere.remote-containers")
+DOCKER_EXTENSION_ID = "ms-azuretools.vscode-docker"
 _WSL_INTEROP_MARK = "UtilAcceptVsock"
 
 # Where the Windows installers put each editor, relative to the interop mount of
@@ -182,7 +183,9 @@ def install_extension(command: str, extension_id: str, name: str, log: Log = _no
     return False
 
 
-def _ensure_extension(command: str, ids: tuple[str, ...], name: str, log: Log) -> None:
+def _ensure_extension(
+    command: str, ids: tuple[str, ...], name: str, log: Log, *, required: bool
+) -> None:
     listed = list_extensions(command)
     if listed is None:
         # Unreadable, not absent: the editor itself tells the user if the extension
@@ -202,12 +205,13 @@ def _ensure_extension(command: str, ids: tuple[str, ...], name: str, log: Log) -
     rechecked = list_extensions(command)
     if rechecked is not None and any(i in rechecked for i in ids):
         return  # the install call failed (marketplace 5xx) but it is there locally
-    raise CwcliError(
-        ErrorKind.PRECONDITION,
-        "editor.extension_missing",
-        f"Cannot open without the {name}.",
-        hint=f"Install the {name} ('{ids[0]}') in the editor, then retry.",
-    )
+    if required:
+        raise CwcliError(
+            ErrorKind.PRECONDITION,
+            "editor.extension_missing",
+            f"Cannot open without the {name}.",
+            hint=f"Install the {name} ('{ids[0]}') in the editor, then retry.",
+        )
 
 
 def container_name_to_hex(container_name: str) -> str:
@@ -239,11 +243,11 @@ def launch(editor: str, container_name: str, path: str, log: Log = _nolog) -> st
             "container.missing",
             f"Container '{container_name}' does not exist.",
         )
-    # Attaching needs only Dev Containers, so the unused Docker extension is not installed.
+    _ensure_extension(command, (DOCKER_EXTENSION_ID,), "Docker extension", log, required=False)
     dev_ids = (
         DEV_CONTAINERS_EXTENSION_IDS[::-1] if editor == "cursor" else DEV_CONTAINERS_EXTENSION_IDS
     )
-    _ensure_extension(command, dev_ids, "Dev Containers extension", log)
+    _ensure_extension(command, dev_ids, "Dev Containers extension", log, required=True)
     uri = attach_uri(container_name, path)
     name = EDITOR_NAMES.get(editor, editor)
     for attempt in (1, 2):
