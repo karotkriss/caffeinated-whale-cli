@@ -763,8 +763,8 @@ _RULES: dict[str, tuple[str, str, str | None]] = {
     ),
     "site.unreadable": (
         BLOCKER,
-        "site '{site}' could not be opened ({error}); bench backs up every site first, "
-        "and this backup would fail",
+        "site '{site}' could not be opened ({error}); cwcli backs up every site "
+        "before a core update, and this backup would fail",
         "cwcli status {q_project}",
     ),
     "site.unverified": (UNVERIFIED, "site '{site}' could not be checked ({error})", None),
