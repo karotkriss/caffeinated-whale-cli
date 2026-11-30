@@ -1506,19 +1506,9 @@ def _frappe_checks(
     return findings, at_risk_apps, Result(status=Status.WARNING, data=report, warnings=warnings)
 
 
-def _cached_bench_sites(project_name: str, bench_path: str) -> list[str]:
-    """The bench's cached site names: the sites a core update's safety backup covers."""
-    try:
-        data = db_utils.get_cached_project_data(project_name) or {}
-    except Exception:
-        return []
-    for row in data.get("bench_instances") or []:
-        if row.get("path") == bench_path:
-            return [str(s.get("name")) for s in row.get("sites") or [] if s.get("name")]
-    return []
-
-
-def _safety_backups(project_name: str, bench_path: str, *, backup: bool, emit: OnEvent) -> None:
+def _safety_backups(
+    container, project_name: str, bench_path: str, *, backup: bool, emit: OnEvent
+) -> None:
     """One verified store set per site of the bench before a core (frappe/erpnext) update.
 
     Runs only AFTER the preflight passed, so a blocker refuses in seconds instead of
@@ -1534,12 +1524,21 @@ def _safety_backups(project_name: str, bench_path: str, *, backup: bool, emit: O
             )
         )
         return
-    sites = _cached_bench_sites(project_name, bench_path)
+    listed = bench_sites.list_sites(container, bench_path)
+    if listed is None:
+        raise CwcliError(
+            ErrorKind.PRECONDITION,
+            "backups.sites_unknown",
+            f"The sites of {bench_path} could not be listed, so they cannot be backed up; "
+            "nothing was changed.",
+            hint="Check the bench, or pass --no-backup to update without a backup.",
+        )
+    sites = sorted(listed)
     if not sites:
         emit(
             UpdateStepStart(
                 phase="safety_backup",
-                message="No cached sites on this bench; no safety backup taken.",
+                message="No sites on this bench; no safety backup taken.",
             )
         )
         return
@@ -1663,7 +1662,7 @@ def update(
     nothing run, whether or not ``preflight`` is set. It also re-owns app repos git
     refuses for dubious ownership, as it does before the per-app pull.
 
-    ``backup`` takes one verified store set per cached site of the bench before a
+    ``backup`` takes one verified store set per live site of the bench before a
     core update changes anything, and only AFTER the checks above passed, so a
     blocker refuses in seconds rather than after every site was backed up.
     ``backup=False`` (``--no-backup``, bench's own flag name) skips it. A set that
@@ -1737,7 +1736,9 @@ def update(
             # change to a site (a --with-deps install inside the checks, else the reset).
             if core_reset and not backed_up:
                 backed_up.append(True)
-                _safety_backups(project_name, bench_path, backup=backup, emit=emit)
+                _safety_backups(
+                    frappe_container, project_name, bench_path, backup=backup, emit=emit
+                )
 
         if core_reset:
             findings, discarding, refusal = _frappe_checks(

@@ -969,7 +969,7 @@ class TestSafetyBackupAfterThePreflight:
     def captured(self, monkeypatch):
         calls = []
         monkeypatch.setattr(
-            core_update, "_cached_bench_sites", lambda project, path: ["a.localhost", "b.localhost"]
+            core_update.bench_sites, "list_sites", lambda *a, **k: ["b.localhost", "a.localhost"]
         )
 
         def capture(project, *, site, bench_path, with_files, reason, on_event):
@@ -1042,6 +1042,18 @@ class TestSafetyBackupAfterThePreflight:
             _update(apps=["frappe"])
 
         assert exc.value.code == "backups.safety_failed"
+        assert not any("git reset --hard" in str(c) for c in wired.calls)
+
+    def test_an_unreadable_site_list_stops_the_update_rather_than_skipping_the_backup(
+        self, monkeypatch, wired, preflight_finds, captured
+    ):
+        preflight_finds()
+        monkeypatch.setattr(core_update.bench_sites, "list_sites", lambda *a, **k: None)
+
+        with pytest.raises(CwcliError) as exc:
+            _update(apps=["frappe"])
+
+        assert exc.value.code == "backups.sites_unknown"
         assert not any("git reset --hard" in str(c) for c in wired.calls)
 
     def test_a_non_core_update_takes_no_backup(self, wired, captured):
