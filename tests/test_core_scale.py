@@ -471,10 +471,11 @@ class RuntimeContainer(FakeContainer):
     """A container holding runtimes the image does not bake: the bench's interpreter
     breaks on recreation and works again once the carried archive is extracted."""
 
-    def __init__(self, *, runtimes, tar_rc=0, **kwargs):
+    def __init__(self, *, runtimes, tar_rc=0, untar_rc=0, **kwargs):
         super().__init__(**kwargs)
         self.runtimes = runtimes
         self.tar_rc = tar_rc
+        self.untar_rc = untar_rc
         self.calls = []
 
     def exec_run(self, cmd, workdir=None, environment=None, user=None):
@@ -486,6 +487,8 @@ class RuntimeContainer(FakeContainer):
             self.broken = set(self.configs)
             return (self.tar_rc, b"tar: out of space" if self.tar_rc else b"")
         if cmd[0] == "tar" and "-xf" in cmd:
+            if self.untar_rc:
+                return (self.untar_rc, b"tar: No space left on device")
             self.broken = set()
             return (0, b"")
         return super().exec_run(cmd, workdir, environment, user)
@@ -586,6 +589,31 @@ def test_runtime_listing_that_cannot_reach_docker_degrades_to_the_fallback(wirin
     assert "scale.runtimes_not_carried" in {w.code for w in result.warnings}
     assert len(wiring.recreate_calls) == 1
     assert len(wiring.start_calls) == 1
+
+
+def test_failed_extraction_keeps_the_only_copy_of_the_runtimes(wiring):
+    _one_v14_bench(wiring, untar_rc=2)
+
+    result = core_scale.scale("proj", to=7, consent=True)
+
+    archive = "/workspace/.cwcli-scale-runtimes.tar"
+    assert ["rm", "-f", archive] not in wiring.container.calls
+    not_restored = [w for w in result.warnings if w.code == "scale.runtimes_not_restored"]
+    assert len(not_restored) == 1 and f"kept at {archive}" in not_restored[0].text
+    assert wiring.pyenv_calls == ["3.10"]
+
+
+def test_runtime_listing_succeeds_when_one_runtime_root_is_empty(tmp_path):
+    import subprocess
+
+    (tmp_path / ".pyenv" / "versions" / "3.10.22").mkdir(parents=True)
+    (tmp_path / ".nvm" / "versions" / "node").mkdir(parents=True)
+    script = core_scale._LIST_RUNTIMES.replace(core_scale._RUNTIME_HOME, str(tmp_path), 1)
+
+    done = subprocess.run(["sh", "-c", script], capture_output=True)
+
+    assert done.returncode == 0
+    assert core_scale._list_runtimes(done.stdout) == {".pyenv/versions/3.10.22"}
 
 
 def test_scale_falls_back_to_reinstalling_when_runtimes_cannot_be_carried(wiring):

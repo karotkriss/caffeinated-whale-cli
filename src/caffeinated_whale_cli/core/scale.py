@@ -290,7 +290,7 @@ def _wait_for_frappe_running(project_name: str, timeout: float = 30.0) -> bool:
 _RUNTIME_HOME = "/home/frappe"
 _LIST_RUNTIMES = (
     f"cd {_RUNTIME_HOME} && for d in .pyenv/versions/* .nvm/versions/node/*; "
-    'do [ -d "$d" ] && echo "$d"; done'
+    'do if [ -d "$d" ]; then echo "$d"; fi; done'
 )
 _CARRY_NAME = ".cwcli-scale-runtimes.tar"
 
@@ -361,7 +361,11 @@ def _remove_archive(container, archive: str) -> bool:
 
 
 def _restore_runtimes(container, archive: str, warnings: list[Message]) -> None:
-    """Extract the carried runtimes into the recreated container, then drop the archive."""
+    """Extract the carried runtimes into the recreated container, then drop the archive.
+
+    A failed extraction keeps the archive: the old container is gone, so it is the
+    only remaining copy of the runtimes.
+    """
     try:
         exit_code, output = container.exec_run(
             ["tar", "-C", _RUNTIME_HOME, "--skip-old-files", "-xf", archive]
@@ -374,9 +378,11 @@ def _restore_runtimes(container, archive: str, warnings: list[Message]) -> None:
             Message(
                 "scale.runtimes_not_restored",
                 f"Could not restore the saved runtimes from {archive}: "
-                f"{detail}; broken benches will be re-installed instead.",
+                f"{detail}; broken benches will be re-installed instead, and the "
+                f"archive is kept at {archive}.",
             )
         )
+        return
     if not _remove_archive(container, archive):
         warnings.append(
             Message("scale.runtimes_archive_left", f"Could not remove {archive}; delete it.")
