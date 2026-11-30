@@ -88,10 +88,19 @@ def _teardown_backstop():
     yield
 
 
+# Never sign or open an editor, whatever this machine's git config says.
+_NO_SIGNING = ("-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false")
+
+
 def _git(cwd: Path, *args: str) -> str:
-    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_EDITOR": "true",
+    }
     return subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *_NO_SIGNING, *args],
         cwd=cwd,
         env=env,
         check=True,

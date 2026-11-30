@@ -20,6 +20,7 @@ behavior is gone, not preserved alongside it.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -46,7 +47,9 @@ def _default_notes() -> str:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    # GIT_EDITOR=true: a git that wants a message (a signed tag) never opens an editor.
+    env = {**os.environ, "GIT_EDITOR": "true"}
+    subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
 
 
 @pytest.fixture
