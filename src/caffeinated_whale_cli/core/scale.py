@@ -334,6 +334,15 @@ def _carry_out_runtimes(
     if not extra:
         return None
     archive = _carry_path(bench_paths)
+    if _archive_present(container, archive):
+        warnings.append(
+            Message(
+                "scale.runtimes_not_carried",
+                f"{archive} already exists and was left untouched; the installed runtimes "
+                "will be re-installed instead.",
+            )
+        )
+        return None
     _emit(on_event, f"Saving the installed runtimes across the recreation: {', '.join(extra)}")
     try:
         exit_code, output = container.exec_run(
@@ -353,6 +362,15 @@ def _carry_out_runtimes(
         )
         return None
     return archive
+
+
+def _archive_present(container, archive: str) -> bool:
+    """Whether the archive exists; False when the container cannot be asked."""
+    try:
+        _, output = container.exec_run(["sh", "-c", 'test -f "$1" && echo present', "sh", archive])
+    except Exception:  # noqa: BLE001 - an unreadable workspace is not an archive
+        return False
+    return bool(_decode(output).strip() == "present")
 
 
 def _remove_archive(container, archive: str) -> bool:
@@ -410,11 +428,7 @@ def restore_leftover_runtimes(
     ``core.start``'s own, so this align never undoes the start's ``--uid`` remap.
     """
     archive = _carry_path(bench_paths)
-    try:
-        _, output = container.exec_run(["sh", "-c", 'test -f "$1" && echo present', "sh", archive])
-    except Exception:  # noqa: BLE001 - an unreadable workspace is not a leftover
-        return []
-    if _decode(output).strip() != "present":
+    if not _archive_present(container, archive):
         return []
     _emit(on_event, f"Restoring the runtimes a previous scale saved to {archive}")
     _, remap_err = align_container_user_to_host(
@@ -604,6 +618,19 @@ def scale(
     toolchain_repaired = restore_leftover_runtimes(
         frappe_container, bench_paths, on_event, warnings
     )
+    leftover = _carry_path(bench_paths)
+    if expanded and _archive_present(frappe_container, leftover):
+        raise CwcliError(
+            ErrorKind.CONFLICT,
+            "scale.runtimes_archive_kept",
+            f"The runtimes a previous scale saved to {leftover} could not be restored, "
+            "so scale will not recreate the container over them.",
+            detail={"warnings": [w.text for w in warnings]},
+            hint=(
+                f"Fix what stopped the restore, then run 'cwcli start {project_name}' "
+                "to restore them before scaling again."
+            ),
+        )
     benches_restarted = 0
 
     if expanded:
@@ -675,7 +702,9 @@ def scale(
         _emit(on_event, "Relaunching every bench's dev processes")
         for bench_path in bench_paths:
             try:
-                core_start.start(project_name, bench_path=bench_path, restart=True)
+                core_start.start(
+                    project_name, bench_path=bench_path, restart=True, restore_leftover=False
+                )
                 benches_restarted += 1
             except CwcliError as exc:
                 warnings.append(

@@ -120,15 +120,23 @@ class TestLaunch:
         )
         wire(Leftover(ps="1 0 5 0.0 1000 /sbin/init\n", cwds={}))
 
-        result = core_start.start("proj", uid_override=1234)
+        events = []
+
+        result = core_start.start("proj", uid_override=1234, on_event=events.append)
 
         assert result.status is Status.OK
+        runtimes = [(type(e).__name__, e.phase) for e in events if e.phase == "runtimes"]
+        assert runtimes == [("StartStepStart", "runtimes"), ("StartStepEnd", "runtimes")]
         assert aligned == [1234]
         assert calls == [
             ["tar", "-C", "/home/frappe", "--skip-old-files", "-xf", archive],
             ["rm", "-f", archive],
         ]
         assert repaired == [[resolvers.DEFAULT_BENCH_PATH]]
+
+        calls.clear()
+        assert core_start.start("proj", restore_leftover=False).status is Status.OK
+        assert calls == []
 
     def test_start_tolerates_a_failed_pid1_thaw(self, wire):
         from docker.errors import APIError

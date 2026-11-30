@@ -185,8 +185,11 @@ def wiring(monkeypatch, tmp_path):
     monkeypatch.setattr(core_scale, "_install_pyenv_python", fake_pyenv)
     monkeypatch.setattr(core_scale, "_install_nvm_node", fake_nvm)
 
-    def fake_start(project, *, bench_path=None, restart=False):
+    state.start_restores = []
+
+    def fake_start(project, *, bench_path=None, restart=False, restore_leftover=True):
         state.start_calls.append((bench_path, restart))
+        state.start_restores.append(restore_leftover)
         return SimpleNamespace(status=Status.OK, data=None, warnings=[])
 
     monkeypatch.setattr(core_scale.core_start, "start", fake_start)
@@ -657,6 +660,38 @@ def test_failed_extraction_keeps_the_only_copy_of_the_runtimes(wiring):
     not_restored = [w for w in result.warnings if w.code == "scale.runtimes_not_restored"]
     assert len(not_restored) == 1 and f"kept at {archive}" in not_restored[0].text
     assert wiring.pyenv_calls == ["3.10"]
+    # The relaunch must not retry the restore, or the warning above could turn false.
+    assert wiring.start_restores == [False]
+
+
+def test_expanding_scale_refuses_while_a_kept_archive_could_not_be_restored(wiring):
+    archive = "/workspace/.cwcli-scale-runtimes.tar"
+    _one_v14_bench(wiring, leftover=archive, untar_rc=2)
+    wiring.container.broken = {"/workspace/bench0"}
+
+    with pytest.raises(CwcliError) as exc:
+        core_scale.scale("proj", to=7, consent=True)
+
+    assert exc.value.code == "scale.runtimes_archive_kept"
+    assert archive in exc.value.message
+    assert wiring.container.leftover == archive
+    assert wiring.recreate_calls == []
+    assert not any("-cf" in c for c in wiring.container.calls)
+
+
+def test_carry_never_overwrites_or_deletes_an_existing_archive(wiring):
+    archive = "/workspace/.cwcli-scale-runtimes.tar"
+    _one_v14_bench(wiring, leftover=archive)
+    warnings = []
+
+    carried = core_scale._carry_out_runtimes(
+        wiring.container, ["/workspace/bench0"], None, warnings
+    )
+
+    assert carried is None
+    assert wiring.container.leftover == archive
+    assert not any(c[:1] == ["tar"] or c[:2] == ["rm", "-f"] for c in wiring.container.calls)
+    assert [w.code for w in warnings] == ["scale.runtimes_not_carried"]
 
 
 def test_runtime_listing_succeeds_when_one_runtime_root_is_empty(tmp_path):
