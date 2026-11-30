@@ -628,7 +628,9 @@ def scale(
             detail={"warnings": [w.text for w in warnings]},
             hint=(
                 f"Fix what stopped the restore, then run 'cwcli start {project_name}' "
-                "to restore them before scaling again."
+                "to restore them before scaling again. If the restore keeps failing and "
+                f"'cwcli status {project_name}' shows the benches healthy, remove {leftover} "
+                "(a path inside the frappe container) to allow the scale."
             ),
         )
     benches_restarted = 0

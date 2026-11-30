@@ -674,6 +674,7 @@ def test_expanding_scale_refuses_while_a_kept_archive_could_not_be_restored(wiri
 
     assert exc.value.code == "scale.runtimes_archive_kept"
     assert archive in exc.value.message
+    assert f"remove {archive}" in exc.value.hint and "'cwcli status proj'" in exc.value.hint
     assert wiring.container.leftover == archive
     assert wiring.recreate_calls == []
     assert not any("-cf" in c for c in wiring.container.calls)
