@@ -719,10 +719,9 @@ def update_apps(
     stale locks are cleared first and listed, the bench's requirements are
     reinstalled, and every affected site migrates under the per-site maintenance
     lifecycle. A preflight runs first and refuses, in seconds and with nothing changed
-    or backed up, when the
-    update would certainly fail late (an app on a branch its remote lacks, an
-    unreachable remote, a detached HEAD, a site that cannot be opened, a held
-    migrate lock, ...). It also refuses when the core app holds uncommitted changes
+    or backed up, when the update would certainly fail late (an app on a branch its
+    remote lacks, an unreachable remote, a detached HEAD, a site that cannot be
+    opened, a held migrate lock, ...). It also refuses when the core app holds uncommitted changes
     or unpushed commits the reset would discard; --force accepts that loss, and
     --no-preflight does not skip this check. Once the preflight passes, every site
     of the bench is backed up to the backup store before anything changes;
