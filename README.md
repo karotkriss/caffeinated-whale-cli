@@ -1259,7 +1259,7 @@ cwcli open [OPTIONS] PROJECT_NAME
 - Auto-detects VS Code, VS Code Insiders, and Cursor installations
 - Interactive editor selection menu (when no editor flag specified)
 - Direct editor selection via `--code`, `--code-insiders`, `--cursor`, or `--docker` flags
-- Automatically installs required VS Code extensions (Docker and Dev Containers)
+- Automatically installs the Dev Containers extension it needs to attach to the container
 - Uses cached bench paths from `inspect` command
 - Docker exec opens in bench directory (respects working directory)
 - Falls back to Docker exec if VS Code is unavailable

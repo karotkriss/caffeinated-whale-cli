@@ -40,24 +40,6 @@ def is_dev_containers_installed(vscode_command: str, verbose: bool = False) -> b
         return False
 
 
-def is_docker_extension_installed(vscode_command: str, verbose: bool = False) -> bool:
-    """Check if Docker extension is installed."""
-    try:
-        cmd = [vscode_command, "--list-extensions"]
-        if verbose:
-            console_err.print(f"[dim]$ {' '.join(cmd)}[/dim]")
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=5,
-            shell=IS_WINDOWS,
-        )
-        return "ms-azuretools.vscode-docker" in result.stdout.lower()
-    except (subprocess.TimeoutExpired, FileNotFoundError, subprocess.SubprocessError):
-        return False
-
-
 def install_extension(
     vscode_command: str, extension_id: str, extension_name: str, verbose: bool = False
 ) -> bool:
@@ -102,13 +84,6 @@ def install_dev_containers_extension(vscode_command: str, verbose: bool = False)
     """Install Dev Containers extension."""
     return install_extension(
         vscode_command, "ms-vscode-remote.remote-containers", "Dev Containers extension", verbose
-    )
-
-
-def install_docker_extension(vscode_command: str, verbose: bool = False) -> bool:
-    """Install Docker extension."""
-    return install_extension(
-        vscode_command, "ms-azuretools.vscode-docker", "Docker extension", verbose
     )
 
 
