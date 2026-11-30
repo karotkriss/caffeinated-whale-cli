@@ -1502,7 +1502,7 @@ def axi_inspect(
     """
     refresh = "full" if update else ("cache_only" if no_refresh else "auto")
     try:
-        result = core_inspect.inspect(project, refresh=refresh, bench=bench, app_remotes=True)
+        result = core_inspect.inspect(project, refresh=refresh, bench=bench, with_git_remotes=True)
     except CwcliError as error:
         emit_axi_error(error)
         raise typer.Exit(exit_for(error.kind)) from None

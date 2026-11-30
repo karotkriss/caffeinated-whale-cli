@@ -110,8 +110,9 @@ class BenchInfo:
     # so "no remotes" is only ever a real answer.
     app_remotes: dict[str, list[str]] | None = None
     # The same read, per remote: its name and its URL with credentials masked, and
-    # whether the URL carries inline credentials. Present and absent exactly when
-    # ``app_remotes`` is. See core.git_remotes.
+    # whether the URL carries inline credentials, when the caller asks
+    # (``inspect(with_git_remotes=True)``); None under the same rules as
+    # ``app_remotes``. See core.git_remotes.
     git_remotes: list[git_remotes.AppRemote] | None = None
 
 
@@ -916,8 +917,12 @@ def _to_bench_info(
     )
 
 
-def _with_app_remotes(project_name: str, benches: list[BenchInfo]) -> list[BenchInfo]:
-    """``benches`` with each app's credential-free remote urls; None where the read failed."""
+def _with_app_remotes(
+    project_name: str, benches: list[BenchInfo], *, normalized: bool, masked: bool
+) -> list[BenchInfo]:
+    """``benches`` with each app's credential-free remote urls (``normalized``) and its
+    masked :class:`git_remotes.AppRemote` rows (``masked``), from one read per bench;
+    None where the read failed."""
     from . import apps as core_apps
 
     try:
@@ -930,10 +935,10 @@ def _with_app_remotes(project_name: str, benches: list[BenchInfo]) -> list[Bench
             b,
             app_remotes=(
                 None
-                if remotes is None
+                if remotes is None or not normalized
                 else {app: [f"https://{k}" for k in keys] for app, keys in sorted(remotes.items())}
             ),
-            git_remotes=None if lines is None else git_remotes.to_remotes(lines),
+            git_remotes=None if lines is None or not masked else git_remotes.to_remotes(lines),
         )
         for b, lines, remotes in zip(
             benches,
@@ -966,6 +971,7 @@ def inspect(
     on_event: OnEvent | None = None,
     bench: str | None = None,
     app_remotes: bool = False,
+    with_git_remotes: bool = False,
 ) -> Result[InspectReport]:
     """The tiered project read, returning the typed (secrets-free) report.
 
@@ -977,7 +983,9 @@ def inspect(
     :func:`inspect_raw` for the byte-identical cache-shaped dicts.
 
     ``app_remotes`` adds one exec per bench reading each app checkout's git
-    remotes into :attr:`BenchInfo.app_remotes`, on a live (non-cache) read only.
+    remotes into :attr:`BenchInfo.app_remotes`, on a live (non-cache) read only;
+    ``with_git_remotes`` fills :attr:`BenchInfo.git_remotes` (each remote's real URL,
+    credentials masked) from the same read.
     """
     raw = inspect_raw(
         project_name,
@@ -1014,8 +1022,10 @@ def inspect(
         )
         for position, b in enumerate(raw.data.benches)
     ]
-    if app_remotes and raw.data.served_from != "cache":
-        benches = _with_app_remotes(project_name, benches)
+    if (app_remotes or with_git_remotes) and raw.data.served_from != "cache":
+        benches = _with_app_remotes(
+            project_name, benches, normalized=app_remotes, masked=with_git_remotes
+        )
 
     warnings = list(raw.warnings)
     # Name the remedy when a served list carries app refs it never observed live -

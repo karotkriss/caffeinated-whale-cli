@@ -873,7 +873,7 @@ class TestAppRemotes:
         container.remotes = {"upstream": "https://ci:tok-SECRET@gitlab.com/org/field_service"}
         install(container)
 
-        result = core_inspect.inspect("proj", app_remotes=True)
+        result = core_inspect.inspect("proj", with_git_remotes=True)
 
         [remote] = result.data.benches[0].git_remotes
         assert (remote.app, remote.name, remote.url, remote.inline_credentials) == (
@@ -932,8 +932,38 @@ class TestAppRemotes:
         container = FakeFrappeContainer(apps=["frappe"], sites={"dev.local": ["frappe 15.0.0"]})
         install(container)
 
-        result = core_inspect.inspect("proj", app_remotes=True)
+        result = core_inspect.inspect("proj", app_remotes=True, with_git_remotes=True)
 
         assert result.data.served_from == "partial"
         assert result.data.benches[0].app_remotes is None
         assert result.data.benches[0].git_remotes is None
+
+    def test_each_field_is_filled_only_when_asked(self, wired):
+        store, _writes, install = wired
+        _seed(store)
+        container = _RemotesContainer(apps=["frappe"], sites={"dev.local": ["frappe 15.0.0"]})
+        install(container)
+
+        only_masked = core_inspect.inspect("proj", with_git_remotes=True).data.benches[0]
+        assert only_masked.app_remotes is None
+        assert [r.app for r in only_masked.git_remotes] == ["field_service"]
+
+        only_normalized = core_inspect.inspect("proj", app_remotes=True).data.benches[0]
+        assert only_normalized.git_remotes is None
+        assert list(only_normalized.app_remotes) == ["field_service"]
+
+    def test_axi_inspect_shows_real_remote_urls_not_normalized_ones(self, wired):
+        from typer.testing import CliRunner
+
+        from caffeinated_whale_cli.commands import axi as axi_mod
+
+        store, _writes, install = wired
+        _seed(store)
+        container = _RemotesContainer(apps=["frappe"], sites={"dev.local": ["frappe 15.0.0"]})
+        container.remotes = {"upstream": "git@github.com:frappe/field_service.git"}
+        install(container)
+
+        out = CliRunner().invoke(axi_mod.app, ["inspect", "proj"]).stdout
+
+        assert "git@github.com:frappe/field_service.git" in out
+        assert "https://github.com/frappe/field_service" not in out
