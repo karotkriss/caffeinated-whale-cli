@@ -866,11 +866,44 @@ _RULES: dict[str, tuple[str, str, str | None]] = {
 
 _ORDER = {BLOCKER: 0, DATA_LOSS: 1, UNVERIFIED: 2, NOTICE: 3}
 
+# The facts that matter only because a safety backup runs first. Under --no-backup
+# none runs: these are notices (``None`` drops the fact), every other rule stands.
+_BACKUP_TOOLS = {" or ".join(TOOLS[0]), " or ".join(TOOLS[1])}
+_NO_BACKUP_RULES: dict[str, tuple[str, str, str | None] | None] = {
+    "site.unreadable": (
+        NOTICE,
+        "site '{site}' could not be opened ({error}); it is not migrated",
+        "cwcli status {q_project}",
+    ),
+    "tool.missing": (
+        NOTICE,
+        "{tool} is not on the container's PATH; only a site backup needs it, and "
+        "--no-backup takes none",
+        None,
+    ),
+    "disk.low": None,
+}
+
+
+def _backup_only(fact: dict) -> bool:
+    code = fact.get("code")
+    if code == "tool.missing":
+        return fact.get("tool") in _BACKUP_TOOLS
+    return code in _NO_BACKUP_RULES
+
 
 def classify(
-    facts: list[dict], *, project: str, bench: str | None = None, path: str | None = None
+    facts: list[dict],
+    *,
+    project: str,
+    bench: str | None = None,
+    path: str | None = None,
+    backup: bool = True,
 ) -> list[PreflightFinding]:
-    """Turn raw facts into typed findings, blockers first, then by app/site."""
+    """Turn raw facts into typed findings, blockers first, then by app/site.
+
+    ``backup=False`` (``--no-backup``) applies :data:`_NO_BACKUP_RULES` to the facts
+    that matter only because a backup would run."""
     selector_flag = (
         f" --path {shlex.quote(path)}"
         if path
@@ -879,7 +912,14 @@ def classify(
     findings = []
     for fact in facts:
         code = str(fact.get("code"))
-        severity, message, remedy = _RULES.get(code, (UNVERIFIED, code, None))
+        rule = (
+            _NO_BACKUP_RULES[code]
+            if not backup and _backup_only(fact)
+            else _RULES.get(code, (UNVERIFIED, code, None))
+        )
+        if rule is None:
+            continue
+        severity, message, remedy = rule
         fields = {
             k: (", ".join(v) or "none") if isinstance(v, list) else v for k, v in fact.items()
         }
@@ -1268,12 +1308,15 @@ def run_preflight(
     bench: str | None = None,
     path: str | None = None,
     local_only: bool = False,
+    backup: bool = True,
 ) -> PreflightOutcome:
     """Run every tier against ``bench_path`` and return the classified outcome.
 
     ``local_only`` runs only the in-container local checks (no remote, service, site
     or lock probe): the data-loss guard's input under ``--no-preflight``, where only
     :func:`local_work` of the outcome is acted on.
+
+    ``backup=False`` (``--no-backup``) classifies the backup-only facts as notices.
 
     Never raises for a check that could not run: that is an UNVERIFIED finding. A
     lost Docker connection raises what ``exec_run`` raises, as every read does.
@@ -1297,7 +1340,7 @@ def run_preflight(
         facts += _site_facts(container, bench_path, sites)
         facts += _lock_facts(container, bench_path, sites)
     return PreflightOutcome(
-        findings=classify(facts, project=project, bench=bench, path=path),
+        findings=classify(facts, project=project, bench=bench, path=path, backup=backup),
         apps=len(apps),
         sites=len(sites),
         elapsed=time.monotonic() - started,

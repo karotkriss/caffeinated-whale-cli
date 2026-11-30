@@ -1349,6 +1349,46 @@ def test_classify_orders_by_severity_and_quotes_names_in_remedies():
     )
 
 
+_BACKUP_ONLY_AND_OTHER_FACTS = [
+    {"code": "site.unreadable", "site": "a.localhost", "error": "Access denied"},
+    {"code": "tool.missing", "tool": "mariadb-dump or mysqldump"},
+    {"code": "tool.missing", "tool": "gzip"},
+    {"code": "tool.missing", "tool": "yarn"},
+    {"code": "disk.low", "free_mb": 100, "need_mb": 900},
+    {"code": "git.remote_unreachable", "app": "a", "remote": "upstream", "error": "auth"},
+]
+
+
+def test_with_a_backup_the_backup_only_facts_block():
+    findings = up.classify(_BACKUP_ONLY_AND_OTHER_FACTS, project="proj")
+
+    blockers = {
+        (f.code, f.site or f.message.split(" ")[0]) for f in findings if f.severity == up.BLOCKER
+    }
+    assert blockers == {
+        ("site.unreadable", "a.localhost"),
+        ("tool.missing", "mariadb-dump"),
+        ("tool.missing", "gzip"),
+        ("tool.missing", "yarn"),
+        ("git.remote_unreachable", "remote"),
+    }
+    assert any(f.code == "disk.low" for f in findings)
+
+
+def test_no_backup_turns_only_the_backup_only_blockers_into_notices():
+    findings = up.classify(_BACKUP_ONLY_AND_OTHER_FACTS, project="proj", backup=False)
+
+    by_severity = {(f.code, f.message.split(" ")[0]): f.severity for f in findings}
+    # yarn builds the assets and the remote is fetched: neither depends on a backup.
+    assert by_severity[("tool.missing", "yarn")] == up.BLOCKER
+    assert by_severity[("git.remote_unreachable", "remote")] == up.BLOCKER
+    assert by_severity[("site.unreadable", "site")] == up.NOTICE
+    assert by_severity[("tool.missing", "mariadb-dump")] == up.NOTICE
+    assert by_severity[("tool.missing", "gzip")] == up.NOTICE
+    assert not any(f.code == "disk.low" for f in findings)
+    assert not any("backup would fail" in f.message for f in findings)
+
+
 def test_an_unknown_code_is_unverified_rather_than_dropped():
     (finding,) = up.classify([{"code": "git.something_new", "app": "a"}], project="proj")
 

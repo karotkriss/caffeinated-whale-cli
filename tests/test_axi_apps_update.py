@@ -412,7 +412,9 @@ def preflight_finds(monkeypatch):
     calls = []
 
     def arm(*pairs):
-        def fake(container, bench_path, *, project, bench=None, path=None, local_only=False):
+        def fake(
+            container, bench_path, *, project, bench=None, path=None, local_only=False, backup=True
+        ):
             calls.append((project, local_only))
             findings = [
                 update_preflight.PreflightFinding(
@@ -633,3 +635,13 @@ class TestNoBackupOnEverySurface:
         assert result.exit_code == 0, result.output
         assert backed_up == []
         assert any("git reset --hard" in c for c in wired.calls)
+
+    def test_the_structured_documents_carry_the_backup_outcome(self, backed_up):
+        human = CliRunner().invoke(apps_mod.app, ["update", "proj", "frappe", "--json"])
+        agent = CliRunner().invoke(axi_mod.app, ["apps", "update", "proj", "frappe", "--no-backup"])
+
+        assert human.exit_code == 0 and agent.exit_code == 0, (human.output, agent.output)
+        doc = json.loads(human.stdout)
+        assert doc["safety_backup"] == "taken"
+        assert doc["safety_backup_sets"] == ["proj/a.localhost/x", "proj/b.localhost/x"]
+        assert "safety_backup: skipped_no_backup" in agent.stdout

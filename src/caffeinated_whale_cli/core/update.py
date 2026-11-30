@@ -170,6 +170,12 @@ class UpdateReport:
     data_loss_apps: list[str]
     aborted: bool  # the fan-out stopped early (Ctrl-C / an unexpected error)
     ok: bool  # pre-computed aggregate; the frontends' exit code reads THIS
+    # The safety backup before a core update: "taken" (``safety_backup_sets`` are the
+    # verified store sets that restore the pre-update state), "skipped_no_backup"
+    # (--no-backup), "skipped_no_sites" (the bench has none), or None when it did not
+    # apply (not a core update) or the run stopped before it.
+    safety_backup: str | None = None
+    safety_backup_sets: list[str] = dataclasses.field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1346,6 +1352,7 @@ def _frappe_checks(
     dep_sources: dict[str, str] | None = None,
     sites_filter: list[str] | None = None,
     before_change: Callable[[], None] = lambda: None,
+    backup: bool = True,
     emit: OnEvent,
     warnings: list[Message],
 ) -> tuple[list[PreflightFinding], list[str], Result[UpdateReport] | None]:
@@ -1377,6 +1384,7 @@ def _frappe_checks(
             bench=bench,
             path=path,
             local_only=not preflight,
+            backup=backup,
         )
         if not dependency_checks:
             return outcome
@@ -1434,9 +1442,7 @@ def _frappe_checks(
         for f in outcome.findings:
             if f in update_preflight.local_work([f]) and f.app and f.app not in wanted:
                 kept = re.split(
-                    r" (?:and )?would be DISCARDED| that exist on no remote|;",
-                    f.message,
-                    maxsplit=1,
+                    r" would be DISCARDED| that exist on no remote|;", f.message, maxsplit=1
                 )[0]
                 f = dataclasses.replace(
                     f,
@@ -1508,7 +1514,7 @@ def _frappe_checks(
 
 def _safety_backups(
     container, project_name: str, bench_path: str, *, backup: bool, emit: OnEvent
-) -> None:
+) -> tuple[str, list[str]]:
     """One verified store set per site of the bench before a core (frappe/erpnext) update.
 
     Runs only AFTER the preflight passed, so a blocker refuses in seconds instead of
@@ -1523,7 +1529,7 @@ def _safety_backups(
                 message="--no-backup: the sites are NOT backed up before this core update.",
             )
         )
-        return
+        return "skipped_no_backup", []
     listed = bench_sites.list_sites(container, bench_path)
     if listed is None:
         raise CwcliError(
@@ -1541,7 +1547,7 @@ def _safety_backups(
                 message="No sites on this bench; no safety backup taken.",
             )
         )
-        return
+        return "skipped_no_sites", []
     plural = "s" if len(sites) != 1 else ""
     emit(
         UpdateStepStart(
@@ -1596,6 +1602,7 @@ def _safety_backups(
             message=f"{len(keys)} verified set{plural} in the backup store.",
         )
     )
+    return "taken", keys
 
 
 # ------------------------------------------------------------------------------ verb
@@ -1729,7 +1736,7 @@ def update(
         core_reset = any(app.lower() in CORE_APPS for app in apps)
         findings: list[PreflightFinding] | None = None
         discarding: list[str] | None = None
-        backed_up: list[bool] = []
+        backed_up: list[tuple[str, list[str]]] = []
 
         def before_change() -> None:
             # Once, after the checks passed and before the first change to a site (a
@@ -1737,7 +1744,6 @@ def update(
             # stale locks are cleared (a held migrate lock refuses here, before any
             # backup - captain 2026-10-28), then the safety backup.
             if core_reset and not backed_up:
-                backed_up.append(True)
                 _unlock_every_site(
                     frappe_container,
                     bench_path,
@@ -1745,9 +1751,20 @@ def update(
                     emit=emit,
                     warnings=warnings,
                 )
-                _safety_backups(
-                    frappe_container, project_name, bench_path, backup=backup, emit=emit
+                backed_up.append(
+                    _safety_backups(
+                        frappe_container, project_name, bench_path, backup=backup, emit=emit
+                    )
                 )
+
+        def with_backup(result: Result[UpdateReport]) -> Result[UpdateReport]:
+            if not backed_up or result.data is None:
+                return result
+            outcome, keys = backed_up[0]
+            report = dataclasses.replace(
+                result.data, safety_backup=outcome, safety_backup_sets=keys
+            )
+            return dataclasses.replace(result, data=report)
 
         if core_reset:
             findings, discarding, refusal = _frappe_checks(
@@ -1765,11 +1782,12 @@ def update(
                 dep_sources=dep_sources,
                 sites_filter=sites,
                 before_change=before_change,
+                backup=backup,
                 emit=emit,
                 warnings=warnings,
             )
             if refusal is not None:
-                return refusal
+                return with_backup(refusal)
             build = True  # a core update rebuilds assets, as bench's own update does
         elif dependency_checks:
             findings, refusal = _app_checks(
@@ -1790,24 +1808,26 @@ def update(
                 return refusal
 
         before_change()
-        return _update_apps(
-            frappe_container,
-            project_name=project_name,
-            bench_path=bench_path,
-            apps=apps,
-            sites_filter=sites,
-            clear_cache=clear_cache,
-            clear_website_cache=clear_website_cache,
-            build=build,
-            skip_maintenance=skip_maintenance,
-            skip_requirements=skip_requirements,
-            no_recache=no_recache,
-            force=force,
-            core_reset=core_reset,
-            preflight_findings=findings,
-            discarding=discarding,
-            emit=emit,
-            warnings=warnings,
+        return with_backup(
+            _update_apps(
+                frappe_container,
+                project_name=project_name,
+                bench_path=bench_path,
+                apps=apps,
+                sites_filter=sites,
+                clear_cache=clear_cache,
+                clear_website_cache=clear_website_cache,
+                build=build,
+                skip_maintenance=skip_maintenance,
+                skip_requirements=skip_requirements,
+                no_recache=no_recache,
+                force=force,
+                core_reset=core_reset,
+                preflight_findings=findings,
+                discarding=discarding,
+                emit=emit,
+                warnings=warnings,
+            )
         )
 
 

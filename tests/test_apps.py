@@ -998,7 +998,9 @@ def _arm_preflight(monkeypatch, *pairs):
 
     calls = []
 
-    def fake(container, bench_path, *, project, bench=None, path=None, local_only=False):
+    def fake(
+        container, bench_path, *, project, bench=None, path=None, local_only=False, backup=True
+    ):
         calls.append((project, local_only))
         findings = [
             update_preflight.PreflightFinding(
@@ -1025,7 +1027,9 @@ def test_update_frappe_preflight_remedy_keeps_the_explicit_path(monkeypatch, cap
     container = FakeFrappeContainer(available_apps=["frappe"])
     _wire_update(monkeypatch, container)
 
-    def fake(container, bench_path, *, project, bench=None, path=None, local_only=False):
+    def fake(
+        container, bench_path, *, project, bench=None, path=None, local_only=False, backup=True
+    ):
         findings = update_preflight.classify(
             [{"code": "git.detached_head", "app": "frappe"}],
             project=project,
@@ -1314,7 +1318,9 @@ def test_bench_selector_reaches_the_preflight_remedies_from_both_human_spellings
     )
     seen = []
 
-    def fake(container, bench_path, *, project, bench=None, path=None, local_only=False):
+    def fake(
+        container, bench_path, *, project, bench=None, path=None, local_only=False, backup=True
+    ):
         seen.append((bench_path, bench))
         return core_update.update_preflight.PreflightOutcome(
             findings=[], apps=1, sites=0, elapsed=0.1, bench_path=bench_path

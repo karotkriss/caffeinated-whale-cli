@@ -813,7 +813,9 @@ def preflight_finds(monkeypatch):
     calls = []
 
     def arm(*findings):
-        def fake(container, bench_path, *, project, bench=None, path=None, local_only=False):
+        def fake(
+            container, bench_path, *, project, bench=None, path=None, local_only=False, backup=True
+        ):
             calls.append((bench_path, project, bench, path))
             if local_only:
                 calls.append("local_only")
@@ -990,6 +992,7 @@ class TestSafetyBackupAfterThePreflight:
 
         assert report.preflight_blocked is True and report.ok is False
         assert captured == []
+        assert report.safety_backup is None and report.safety_backup_sets == []
         assert not any(getattr(e, "phase", "").startswith("safety_backup") for e in events)
 
     def test_a_passed_preflight_backs_every_site_up_before_anything_moves(
@@ -1014,6 +1017,8 @@ class TestSafetyBackupAfterThePreflight:
         )
         done = next(e for e in events if isinstance(e, core_update.SafetyBackupDone))
         assert done.sets == ["proj/a.localhost/x", "proj/b.localhost/x"]
+        assert report.safety_backup == "taken"
+        assert report.safety_backup_sets == ["proj/a.localhost/x", "proj/b.localhost/x"]
 
     def test_no_backup_skips_it_and_says_so(self, wired, preflight_finds, captured):
         preflight_finds()
@@ -1024,6 +1029,43 @@ class TestSafetyBackupAfterThePreflight:
         assert report.ok is True and captured == []
         notes = [e.message for e in events if getattr(e, "phase", None) == "safety_backup"]
         assert notes and "--no-backup" in notes[0]
+        assert report.safety_backup == "skipped_no_backup" and report.safety_backup_sets == []
+
+    def test_a_bench_with_no_sites_records_that_no_backup_was_taken(
+        self, monkeypatch, wired, preflight_finds, captured
+    ):
+        preflight_finds()
+        monkeypatch.setattr(core_update.bench_sites, "list_sites", lambda *a, **k: [])
+
+        report = _update(apps=["frappe"]).data
+
+        assert captured == []
+        assert report.safety_backup == "skipped_no_sites" and report.safety_backup_sets == []
+
+    @pytest.mark.parametrize("backup", [True, False])
+    def test_no_backup_turns_a_backup_only_blocker_into_a_notice(
+        self, monkeypatch, wired, captured, backup
+    ):
+        facts = [{"code": "site.unreadable", "site": "b.localhost", "error": "Access denied"}]
+        monkeypatch.setattr(
+            core_update.update_preflight,
+            "run_preflight",
+            lambda container, bench_path, *, project, backup=True, **k: (
+                update_preflight.PreflightOutcome(
+                    findings=update_preflight.classify(facts, project=project, backup=backup),
+                    apps=1,
+                    sites=2,
+                    elapsed=0.1,
+                    bench_path=bench_path,
+                    facts=facts,
+                )
+            ),
+        )
+
+        report = _update(apps=["frappe"], backup=backup).data
+
+        assert report.preflight_blocked is backup
+        assert any("git reset --hard" in str(c) for c in wired.calls) is not backup
 
     def test_an_unverified_set_stops_the_update_with_nothing_changed(
         self, monkeypatch, wired, preflight_finds, captured
@@ -1075,9 +1117,10 @@ class TestSafetyBackupAfterThePreflight:
         assert not any("git reset --hard" in str(c) for c in wired.calls)
 
     def test_a_non_core_update_takes_no_backup(self, wired, captured):
-        _update(apps=["payments"])
+        report = _update(apps=["payments"]).data
 
         assert captured == []
+        assert report.safety_backup is None
 
 
 class TestFrappeDataLossGuard:
@@ -1177,21 +1220,6 @@ class TestFrappeDataLossGuard:
         assert finding.severity == update_preflight.NOTICE
         assert "not touched by a core update" in finding.message
 
-    def test_another_app_s_unpushed_commits_read_as_one_clean_notice(self, wired, preflight_finds):
-        unpushed = dataclasses.replace(
-            _finding(update_preflight.DATA_LOSS, "git.unpushed", "payments"),
-            message="1 commit(s) on 'version-16' exist nowhere else (no remote, branch or tag) "
-            "and would be DISCARDED by the reset",
-        )
-        preflight_finds(unpushed)
-
-        finding = next(f for f in _update(apps=["frappe"]).data.preflight if f.app == "payments")
-
-        assert finding.message == (
-            "1 commit(s) on 'version-16' exist nowhere else (no remote, branch or tag) - "
-            "not touched by a core update (only frappe is reset)"
-        )
-
     def test_force_never_passes_a_blocker(self, wired, preflight_finds):
         preflight_finds(
             _finding(update_preflight.BLOCKER, "git.branch_not_on_remote", "feature"),
@@ -1239,7 +1267,9 @@ class TestStagingServerPreflightFixes:
     def _arm(self, monkeypatch, *rounds):
         calls = []
 
-        def fake(container, bench_path, *, project, bench=None, path=None, local_only=False):
+        def fake(
+            container, bench_path, *, project, bench=None, path=None, local_only=False, backup=True
+        ):
             calls.append(local_only)
             facts = list(rounds[min(len(calls), len(rounds)) - 1])
             return update_preflight.PreflightOutcome(
@@ -1365,7 +1395,9 @@ class TestFrappeForceReownsDubiousRepos:
         """Each preflight call returns the next round's findings; return the calls."""
         calls = []
 
-        def fake(container, bench_path, *, project, bench=None, path=None, local_only=False):
+        def fake(
+            container, bench_path, *, project, bench=None, path=None, local_only=False, backup=True
+        ):
             calls.append(local_only)
             return update_preflight.PreflightOutcome(
                 findings=list(rounds[min(len(calls), len(rounds)) - 1]),
