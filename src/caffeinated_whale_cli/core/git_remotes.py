@@ -8,7 +8,8 @@ problems early:
 
 - a URL with inline credentials (``https://user:token@host/...``): a token written
   into ``.git/config`` expires silently and bypasses the credential bridge;
-- a remote that does not answer a quick, read-only ``git ls-remote``.
+- a remote that does not answer a quick, read-only ``git ls-remote`` (only on
+  request: ``apps list --check-remotes``).
 
 It is read-only: it never changes a remote. The raw URL never leaves
 :func:`remote_lines`/:func:`read_remotes`; every DTO, message and error text carries

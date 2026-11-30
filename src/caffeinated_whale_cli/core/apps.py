@@ -67,8 +67,8 @@ class AppsListing:
     # imports a DIFFERENT copy than apps/<app> (the BUG-10 hint). See
     # resolvers.resolve_app_imports.
     app_copies: list[resolvers.AppImport] = field(default_factory=list)
-    # Every app's git remotes, credentials masked, each checked with a bounded
-    # ls-remote. None when the remotes could not be read. See core.git_remotes.
+    # Every app's git remotes, credentials masked; checked with a bounded ls-remote
+    # only under check_remotes. None when the remotes could not be read. See core.git_remotes.
     remotes: list[git_remotes.AppRemote] | None = None
     ok: bool = True  # False iff any site's read failed
 
