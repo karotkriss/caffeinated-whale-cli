@@ -17,7 +17,6 @@ from types import SimpleNamespace
 import pytest
 
 from caffeinated_whale_cli.core import app_deps
-
 from caffeinated_whale_cli.core import scale as core_scale
 from caffeinated_whale_cli.core.envelope import Status
 from caffeinated_whale_cli.core.errors import CwcliError, ErrorKind
@@ -133,7 +132,9 @@ def wiring(monkeypatch, tmp_path):
         recreate_rc=0,
         port_check_calls=[],
         ports_in_use=frozenset(),
+        image_runtimes=set(),
     )
+    monkeypatch.setattr(core_scale, "_image_runtimes", lambda _c: state.image_runtimes)
 
     def fake_check_ports_in_use(ports, host="0.0.0.0", verbose=False):
         state.port_check_calls.append(list(ports))
@@ -455,14 +456,89 @@ def test_v16_working_interpreter_skips_repair(wiring):
             f"/workspace/bench{i}": {"webserver_port": 8000 + i, "socketio_port": 9000 + i}
             for i in range(7)
         },
-        # nothing broken -> no repair, no align, no installers
+        # nothing broken -> no repair, no installers
     )
 
     result = core_scale.scale("proj", consent=True)
     assert result.data.toolchain_repaired == []
     assert wiring.pyenv_calls == []
     assert wiring.nvm_calls == []
-    assert wiring.align_calls == []
+    # The recreated container is always re-aligned before anything runs in it.
+    assert wiring.align_calls == [True]
+
+
+class RuntimeContainer(FakeContainer):
+    """A container holding runtimes the image does not bake: the bench's interpreter
+    breaks on recreation and works again once the carried archive is extracted."""
+
+    def __init__(self, *, runtimes, tar_rc=0, **kwargs):
+        super().__init__(**kwargs)
+        self.runtimes = runtimes
+        self.tar_rc = tar_rc
+        self.calls = []
+
+    def exec_run(self, cmd, workdir=None, environment=None, user=None):
+        self.calls.append(list(cmd))
+        if cmd[0] == "sh" and cmd[2] == core_scale._LIST_RUNTIMES:
+            return (0, "\n".join(self.runtimes).encode())
+        if cmd[0] == "tar" and "-cf" in cmd:
+            # The recreation that follows wipes /home/frappe back to the image.
+            self.broken = set(self.configs)
+            return (self.tar_rc, b"tar: out of space" if self.tar_rc else b"")
+        if cmd[0] == "tar" and "-xf" in cmd:
+            self.broken = set()
+            return (0, b"")
+        return super().exec_run(cmd, workdir, environment, user)
+
+
+def _one_v14_bench(wiring, **kwargs):
+    wiring.write_compose("proj", _compose())
+    wiring.benches = [_bench("/workspace/bench0")]
+    wiring.image_runtimes = {".pyenv/versions/3.14.10"}
+    wiring.container = RuntimeContainer(
+        configs={"/workspace/bench0": {"webserver_port": 8000, "socketio_port": 9000}},
+        majors={"/workspace/bench0": 14},
+        runtimes=[
+            ".pyenv/versions/3.10.22",
+            ".pyenv/versions/3.14.10",
+            ".nvm/versions/node/v16.20.2",
+        ],
+        **kwargs,
+    )
+
+
+def test_scale_carries_runtimes_the_image_does_not_bake(wiring):
+    _one_v14_bench(wiring)
+
+    result = core_scale.scale("proj", to=7, consent=True)
+
+    archive = "/workspace/.cwcli-scale-runtimes.tar"
+    calls = wiring.container.calls
+    tar_out = ["tar", "-C", "/home/frappe", "-cf", archive, "--"]
+    tar_out += [".nvm/versions/node/v16.20.2", ".pyenv/versions/3.10.22"]
+    assert tar_out in calls
+    restore = ["tar", "-C", "/home/frappe", "--skip-old-files", "-xf", archive]
+    assert restore in calls
+    # Restored after the recreation, and the archive is removed afterwards.
+    assert calls.index(restore) < calls.index(["rm", "-f", archive])
+    assert len(wiring.recreate_calls) == 1
+    # The exact runtimes came back, so nothing is compiled or downloaded again.
+    assert result.data.toolchain_repaired == []
+    assert wiring.pyenv_calls == []
+    assert wiring.nvm_calls == []
+    assert result.warnings == [] or all(w.code == "scale.memory_ceiling" for w in result.warnings)
+
+
+def test_scale_falls_back_to_reinstalling_when_runtimes_cannot_be_carried(wiring):
+    _one_v14_bench(wiring, tar_rc=2)
+
+    result = core_scale.scale("proj", to=7, consent=True)
+
+    assert "scale.runtimes_not_carried" in {w.code for w in result.warnings}
+    assert not any("-xf" in c for c in wiring.container.calls)
+    assert wiring.pyenv_calls == ["3.10"]
+    assert wiring.nvm_calls == ["16"]
+    assert result.data.toolchain_repaired == ["/workspace/bench0"]
 
 
 # ------------------------------------------------------------------ preconditions

@@ -25,11 +25,14 @@ The five steps (each proven safe in the report):
    untouched. Never ``docker compose down``, never recreate without ``--no-deps`` -
    either destroys the database. This is a new capability: ``core.start`` uses the
    Docker SDK ``container.start()``, which cannot change a port mapping.
-4. **Post-recreation toolchain repair, per bench, by major.** Recreation reverts
-   ``/home/frappe`` to the image, wiping the RUNTIME-installed nvm node + pyenv
-   python of v13/v14 benches (v15/v16 are image-baked and survive). We probe each
-   bench's ``env/bin/python`` and re-run cwcli's existing idempotent installers only
-   when the interpreter is broken - fail-honest and cheap.
+4. **Carry the runtimes across the recreation.** Recreation reverts
+   ``/home/frappe`` to the image, wiping any pyenv Python or nvm Node installed at
+   bench creation that the image does not bake (v13/v14's on frappe/bench v5). Before
+   recreating, every runtime the image does not bake is archived onto the bench's
+   bind-mounted workspace (which survives) and extracted back afterwards: exact
+   versions, no network, no compile. As a fallback we then probe each bench's
+   ``env/bin/python`` and re-run cwcli's idempotent installers only when the
+   interpreter is still broken.
 5. **Relaunch supervisord for every bench** (recreation kills it) via ``core.start``.
 
 Consent is a CORE decision, not a frontend-only one (the ``apps uninstall`` / rm
@@ -46,6 +49,7 @@ the port count is the binding limit.
 
 from __future__ import annotations
 
+import posixpath
 import re
 import subprocess
 import time
@@ -281,6 +285,84 @@ def _wait_for_frappe_running(project_name: str, timeout: float = 30.0) -> bool:
     return False
 
 
+# Each pyenv Python / nvm Node lives in one directory under these roots (relative to
+# /home/frappe, which recreation reverts to the image).
+_RUNTIME_HOME = "/home/frappe"
+_LIST_RUNTIMES = (
+    f"cd {_RUNTIME_HOME} && for d in .pyenv/versions/* .nvm/versions/node/*; "
+    'do [ -d "$d" ] && echo "$d"; done'
+)
+_CARRY_NAME = ".cwcli-scale-runtimes.tar"
+
+
+def _list_runtimes(output) -> set[str]:
+    return {line.strip() for line in _decode(output).splitlines() if line.strip()}
+
+
+def _image_runtimes(container) -> set[str]:
+    """The runtime dirs the container's image bakes in (they survive recreation)."""
+    output = container.client.containers.run(
+        container.image.id, ["sh", "-c", _LIST_RUNTIMES], remove=True
+    )
+    return _list_runtimes(output)
+
+
+def _carry_out_runtimes(
+    container, bench_paths: list[str], on_event: OnEvent | None, warnings: list[Message]
+) -> str | None:
+    """Archive every runtime the image does not bake onto the bind-mounted workspace.
+
+    Returns the archive path to restore from after recreation, or None when there is
+    nothing to carry or the archive could not be written (then the reinstall
+    fallback in ``_repair_toolchains`` still runs).
+    """
+    exit_code, output = container.exec_run(["sh", "-c", _LIST_RUNTIMES])
+    try:
+        extra = (
+            sorted(_list_runtimes(output) - _image_runtimes(container)) if exit_code == 0 else []
+        )
+    except Exception as exc:  # noqa: BLE001 - a failed probe degrades to the fallback
+        warnings.append(
+            Message("scale.runtimes_not_carried", f"Could not compare runtimes to the image: {exc}")
+        )
+        return None
+    if not extra:
+        return None
+    # The bench's parent is the workspace bind mount, the one place that survives.
+    archive = posixpath.join(posixpath.dirname(bench_paths[0].rstrip("/")), _CARRY_NAME)
+    _emit(on_event, f"Saving the installed runtimes across the recreation: {', '.join(extra)}")
+    exit_code, output = container.exec_run(
+        ["tar", "-C", _RUNTIME_HOME, "-cf", archive, "--", *extra]
+    )
+    if exit_code != 0:
+        container.exec_run(["rm", "-f", archive])
+        warnings.append(
+            Message(
+                "scale.runtimes_not_carried",
+                f"Could not save the installed runtimes to {archive}: "
+                f"{_decode(output).strip()}; they will be re-installed instead.",
+            )
+        )
+        return None
+    return archive
+
+
+def _restore_runtimes(container, archive: str, warnings: list[Message]) -> None:
+    """Extract the carried runtimes into the recreated container, then drop the archive."""
+    exit_code, output = container.exec_run(
+        ["tar", "-C", _RUNTIME_HOME, "--skip-old-files", "-xf", archive]
+    )
+    if exit_code != 0:
+        warnings.append(
+            Message(
+                "scale.runtimes_not_restored",
+                f"Could not restore the saved runtimes from {archive}: "
+                f"{_decode(output).strip()}; broken benches will be re-installed instead.",
+            )
+        )
+    container.exec_run(["rm", "-f", archive])
+
+
 def _python_ok(container, bench_path: str) -> bool:
     """Whether the bench's ``env/bin/python`` is a working interpreter.
 
@@ -303,26 +385,16 @@ def _bench_frappe_major(container, bench_path: str) -> int | None:
 def _repair_toolchains(
     container, bench_paths: list[str], on_event: OnEvent | None, warnings: list[Message]
 ) -> list[str]:
-    """Re-install the runtime toolchain of any v13/v14 bench recreation wiped.
+    """Re-install the runtime toolchain of any older-major bench still broken after the
+    carried runtimes were restored (the fallback when they could not be carried).
 
     Probes each bench's ``env/bin/python``; only a BROKEN interpreter triggers a
-    repair. Aligns the container ``frappe`` user to the host (``chown_home`` so the
-    installers can write ``/home/frappe``) once, up front, only when at least one
-    bench needs it. Re-runs cwcli's OWN idempotent installers - pyenv python FIRST
-    (bench-fatal if skipped), then nvm node. v15/v16 benches are image-baked and
-    survive untouched, so this is a no-op for them.
+    repair. Re-runs cwcli's OWN idempotent installers - pyenv python FIRST
+    (bench-fatal if skipped), then nvm node. A working bench is left untouched.
     """
     broken = [p for p in bench_paths if not _python_ok(container, p)]
     if not broken:
         return []
-
-    _emit(on_event, "Re-aligning the container 'frappe' user to the host")
-    # In shared mode a remap re-owns each bench dir too, so a recreated container's
-    # remapped `frappe` user keeps write access to the bind-mounted workspaces it
-    # supervises (a no-op on a normal box, where the ids already match).
-    _, remap_err = align_container_user_to_host(container, chown_home=True, bench_paths=bench_paths)
-    if remap_err:
-        warnings.append(Message("scale.uid_align_failed", remap_err))
 
     repaired: list[str] = []
     for bench_path in broken:
@@ -330,7 +402,7 @@ def _repair_toolchains(
         py_prefix = _BRANCH_PYTHON.get(major) if major is not None else None
         node_major = _BRANCH_NODE.get(major) if major is not None else None
         if not py_prefix and not node_major:
-            # A broken interpreter on an image-baked major (v15/v16) is not
+            # A broken interpreter on a major with no runtime-installed toolchain is not
             # something a runtime re-install fixes; report it honestly.
             warnings.append(
                 Message(
@@ -484,6 +556,8 @@ def scale(
                 hint="Free the ports (or stop whatever is using them) and retry.",
             )
 
+        carried = _carry_out_runtimes(frappe_container, bench_paths, on_event, warnings)
+
         _emit(on_event, f"Widening the published range from {published.count} to {target} ports")
         compose_path.write_text(_widen_ports_block(compose_text, published, target))
 
@@ -496,6 +570,8 @@ def scale(
             # the original so a retry re-attempts the expansion instead of reading
             # the file's already-widened range as a completed, idempotent no-op.
             compose_path.write_text(compose_text)
+            if carried:
+                frappe_container.exec_run(["rm", "-f", carried])
             raise
 
         if not _wait_for_frappe_running(project_name):
@@ -504,9 +580,26 @@ def scale(
                 "scale.container_not_running",
                 f"The frappe container for '{project_name}' did not come back up after "
                 "recreation.",
+                hint=(
+                    f"The installed runtimes were saved to {carried} in the workspace."
+                    if carried
+                    else None
+                ),
             )
         # Re-resolve: the old handle points at the destroyed container.
         frappe_container = core_docker.get_frappe_container(project_name)
+
+        _emit(on_event, "Re-aligning the container 'frappe' user to the host")
+        # chown_home so the restored runtimes and any installer can write /home/frappe;
+        # in shared mode a remap re-owns each bench dir too (a no-op on a normal box).
+        _, remap_err = align_container_user_to_host(
+            frappe_container, chown_home=True, bench_paths=bench_paths
+        )
+        if remap_err:
+            warnings.append(Message("scale.uid_align_failed", remap_err))
+        if carried:
+            _emit(on_event, "Restoring the saved runtimes")
+            _restore_runtimes(frappe_container, carried, warnings)
 
         toolchain_repaired = _repair_toolchains(frappe_container, bench_paths, on_event, warnings)
 
