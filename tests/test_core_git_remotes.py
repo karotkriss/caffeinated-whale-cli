@@ -30,6 +30,49 @@ def test_mask_url(url, masked, inline):
     assert git_remotes.mask_url(url) == (masked, inline)
 
 
+@pytest.mark.parametrize(
+    "user",
+    [
+        # Token formats GitHub and GitLab publish for their personal, OAuth,
+        # fine-grained, deploy and CI job tokens, and the user names they document
+        # for token auth over HTTPS.
+        "ghp_" + "a1" * 18,
+        "gho_" + "a1" * 18,
+        "github_pat_" + "a1" * 20,
+        "glpat-" + "a1" * 10,
+        "glcbt-" + "a1" * 10,
+        "gitlab-ci-token",
+        "x-access-token",
+        "oauth2",
+        # An unprefixed token: long, letters and digits mixed.
+        "9f8e7d6c5b4a39281706f5e4d3c2b1a0",
+    ],
+)
+def test_a_token_shaped_lone_user_is_flagged_and_masked(user):
+    masked, inline = git_remotes.mask_url(f"https://{user}@gitlab.com/org/app.git")
+    assert masked == "https://***@gitlab.com/org/app.git"
+    assert inline is True
+
+
+def test_user_and_password_is_flagged():
+    assert git_remotes.mask_url(f"https://alice:{SECRET}@bitbucket.org/org/app.git") == (
+        "https://***@bitbucket.org/org/app.git",
+        True,
+    )
+
+
+@pytest.mark.parametrize("user", ["alice", "christopher-mckay", "jdoe2"])
+def test_a_plain_username_is_masked_but_not_flagged(user):
+    # Bitbucket's own HTTPS clone URL is https://<user>@bitbucket.org/...; git still
+    # asks the credential helper for the password, so nothing expires in the URL.
+    url = f"https://{user}@bitbucket.org/org/app.git"
+    masked, inline = git_remotes.mask_url(url)
+    assert masked == "https://***@bitbucket.org/org/app.git"
+    assert inline is False
+    rows = git_remotes.to_remotes([("app", "origin", url)])
+    assert git_remotes.warnings_for(rows, "proj", "/b") == []
+
+
 def test_mask_text_masks_any_url_in_an_error():
     text = f"fatal: Authentication failed for 'https://u:{SECRET}@gitlab.com/org/app.git/'"
     assert SECRET not in git_remotes.mask_text(text)

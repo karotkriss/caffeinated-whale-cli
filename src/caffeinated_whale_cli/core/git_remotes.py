@@ -82,19 +82,51 @@ def _decode(output) -> str:
     return str(output) if output is not None else ""
 
 
+_TOKEN_USER_PREFIXES = (
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "gldt-",
+    "glcbt-",
+    "gitlab-ci-token",
+    "x-access-token",
+    "oauth2",
+)
+
+
+def _looks_like_token(user: str) -> bool:
+    """A lone user part that is a token: a known token prefix, or a long string of
+    mixed letters and digits no one picks as a username."""
+    if user.lower().startswith(_TOKEN_USER_PREFIXES):
+        return True
+    return (
+        len(user) >= 20
+        and re.fullmatch(r"[A-Za-z0-9_.~-]+", user) is not None
+        and any(c.isdigit() for c in user)
+        and any(c.isalpha() for c in user)
+    )
+
+
 def mask_url(url: str) -> tuple[str, bool]:
     """``(url with any credential masked, whether it carried one)``.
 
-    Any user info in an http(s)/ftp URL is a credential (a token is often the user
-    alone), so all of it is masked. In an ssh URL only a password is: ``git@`` is the
-    SSH login, not a secret, and the scp form (``git@host:path``) carries no password.
+    All user info in an http(s)/ftp URL is masked, since a token is often the user
+    alone, but it counts as an inline credential only as ``user:password@`` or a
+    token-shaped user: a plain username (Bitbucket's ``https://user@bitbucket.org``)
+    still leaves the password to the credential helper. In an ssh URL only a
+    password is masked: ``git@`` is the SSH login, not a secret, and the scp form
+    (``git@host:path``) carries no password.
     """
     m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*://)([^/]*)@(.*)$", url)
     if not m:
         return url, False
     scheme, userinfo, rest = m.groups()
     if scheme.lower().startswith(("http", "ftp")):
-        return f"{scheme}***@{rest}", True
+        return f"{scheme}***@{rest}", ":" in userinfo or _looks_like_token(userinfo)
     if ":" in userinfo:
         return f"{scheme}{userinfo.split(':', 1)[0]}:***@{rest}", True
     return url, False
