@@ -291,7 +291,9 @@ class TestStartProjectWrapper:
         monkeypatch.setattr(start_mod, "resolve_bench_path", _fail_resolve)
         captured = {}
 
-        def fake_core_start(name, *, bench=None, bench_path=None, auto_start=False, restart=False):
+        def fake_core_start(
+            name, *, bench=None, bench_path=None, auto_start=False, restart=False, on_event=None
+        ):
             captured["bench_path"] = bench_path
             return Result(status=Status.OK, data=_outcome(bench_path=bench_path))
 
@@ -318,7 +320,9 @@ class TestStartProjectWrapper:
         self._neutralize(monkeypatch)
         from caffeinated_whale_cli.core.envelope import Message
 
-        def fake_core_start(name, *, bench=None, bench_path=None, auto_start=False, restart=False):
+        def fake_core_start(
+            name, *, bench=None, bench_path=None, auto_start=False, restart=False, on_event=None
+        ):
             return Result(
                 status=Status.OK,
                 data=_outcome(bench_path=bench_path or "/workspace/frappe-bench"),
