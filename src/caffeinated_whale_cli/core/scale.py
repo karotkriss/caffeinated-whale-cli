@@ -316,8 +316,8 @@ def _carry_out_runtimes(
     nothing to carry or the archive could not be written (then the reinstall
     fallback in ``_repair_toolchains`` still runs).
     """
-    exit_code, output = container.exec_run(["sh", "-c", _LIST_RUNTIMES])
     try:
+        exit_code, output = container.exec_run(["sh", "-c", _LIST_RUNTIMES])
         extra = (
             sorted(_list_runtimes(output) - _image_runtimes(container)) if exit_code == 0 else []
         )
@@ -331,36 +331,56 @@ def _carry_out_runtimes(
     # The bench's parent is the workspace bind mount, the one place that survives.
     archive = posixpath.join(posixpath.dirname(bench_paths[0].rstrip("/")), _CARRY_NAME)
     _emit(on_event, f"Saving the installed runtimes across the recreation: {', '.join(extra)}")
-    exit_code, output = container.exec_run(
-        ["tar", "-C", _RUNTIME_HOME, "-cf", archive, "--", *extra]
-    )
+    try:
+        exit_code, output = container.exec_run(
+            ["tar", "-C", _RUNTIME_HOME, "-cf", archive, "--", *extra]
+        )
+        detail = _decode(output).strip()
+    except Exception as exc:  # noqa: BLE001 - nothing has changed yet; degrade to the fallback
+        exit_code, detail = 1, str(exc)
     if exit_code != 0:
-        container.exec_run(["rm", "-f", archive])
+        _remove_archive(container, archive)
         warnings.append(
             Message(
                 "scale.runtimes_not_carried",
                 f"Could not save the installed runtimes to {archive}: "
-                f"{_decode(output).strip()}; they will be re-installed instead.",
+                f"{detail}; they will be re-installed instead.",
             )
         )
         return None
     return archive
 
 
+def _remove_archive(container, archive: str) -> bool:
+    """Delete the carried archive; False when the container could not be reached."""
+    try:
+        container.exec_run(["rm", "-f", archive])
+    except Exception:  # noqa: BLE001 - a cleanup must never mask the outcome
+        return False
+    return True
+
+
 def _restore_runtimes(container, archive: str, warnings: list[Message]) -> None:
     """Extract the carried runtimes into the recreated container, then drop the archive."""
-    exit_code, output = container.exec_run(
-        ["tar", "-C", _RUNTIME_HOME, "--skip-old-files", "-xf", archive]
-    )
+    try:
+        exit_code, output = container.exec_run(
+            ["tar", "-C", _RUNTIME_HOME, "--skip-old-files", "-xf", archive]
+        )
+        detail = _decode(output).strip()
+    except Exception as exc:  # noqa: BLE001 - the reinstall fallback still runs
+        exit_code, detail = 1, str(exc)
     if exit_code != 0:
         warnings.append(
             Message(
                 "scale.runtimes_not_restored",
                 f"Could not restore the saved runtimes from {archive}: "
-                f"{_decode(output).strip()}; broken benches will be re-installed instead.",
+                f"{detail}; broken benches will be re-installed instead.",
             )
         )
-    container.exec_run(["rm", "-f", archive])
+    if not _remove_archive(container, archive):
+        warnings.append(
+            Message("scale.runtimes_archive_left", f"Could not remove {archive}; delete it.")
+        )
 
 
 def _python_ok(container, bench_path: str) -> bool:
@@ -565,13 +585,14 @@ def scale(
         _emit(on_event, "Recreating the frappe service (--no-deps: the database is untouched)")
         try:
             _recreate_frappe(project_name, conf_dir)
-        except CwcliError:
+        except CwcliError as exc:
             # The compose command itself never applied the widened file - restore
             # the original so a retry re-attempts the expansion instead of reading
             # the file's already-widened range as a completed, idempotent no-op.
             compose_path.write_text(compose_text)
-            if carried:
-                frappe_container.exec_run(["rm", "-f", carried])
+            # The old container may already be gone; then the archive is the only copy.
+            if carried and not _remove_archive(frappe_container, carried):
+                exc.hint = f"The installed runtimes were saved to {carried} in the workspace."
             raise
 
         if not _wait_for_frappe_running(project_name):

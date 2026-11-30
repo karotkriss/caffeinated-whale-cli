@@ -529,6 +529,65 @@ def test_scale_carries_runtimes_the_image_does_not_bake(wiring):
     assert result.warnings == [] or all(w.code == "scale.memory_ceiling" for w in result.warnings)
 
 
+def test_failed_recreate_keeps_and_names_the_archive_when_the_old_container_is_gone(wiring):
+    from docker.errors import NotFound
+
+    _one_v14_bench(wiring)
+    wiring.recreate_rc = 1
+    container = wiring.container
+    real_exec = container.exec_run
+
+    def exec_run(cmd, *args, **kwargs):
+        # compose removed the old container before its start failed
+        if cmd[:2] == ["rm", "-f"]:
+            raise NotFound("No such container")
+        return real_exec(cmd, *args, **kwargs)
+
+    container.exec_run = exec_run
+
+    with pytest.raises(CwcliError) as exc:
+        core_scale.scale("proj", to=7, consent=True)
+
+    assert exc.value.code == "compose.recreate_failed"
+    assert exc.value.detail == {"output": "err"}
+    assert "/workspace/.cwcli-scale-runtimes.tar" in exc.value.hint
+
+
+def test_failed_recreate_removes_the_archive_while_the_old_container_still_has_the_runtimes(
+    wiring,
+):
+    _one_v14_bench(wiring)
+    wiring.recreate_rc = 1
+
+    with pytest.raises(CwcliError) as exc:
+        core_scale.scale("proj", to=7, consent=True)
+
+    assert exc.value.code == "compose.recreate_failed"
+    assert exc.value.hint is None
+    assert ["rm", "-f", "/workspace/.cwcli-scale-runtimes.tar"] in wiring.container.calls
+
+
+def test_runtime_listing_that_cannot_reach_docker_degrades_to_the_fallback(wiring):
+    from docker.errors import APIError
+
+    _one_v14_bench(wiring)
+    container = wiring.container
+    real_exec = container.exec_run
+
+    def exec_run(cmd, *args, **kwargs):
+        if cmd[0] == "sh" and cmd[2] == core_scale._LIST_RUNTIMES:
+            raise APIError("daemon hiccup")
+        return real_exec(cmd, *args, **kwargs)
+
+    container.exec_run = exec_run
+
+    result = core_scale.scale("proj", to=7, consent=True)
+
+    assert "scale.runtimes_not_carried" in {w.code for w in result.warnings}
+    assert len(wiring.recreate_calls) == 1
+    assert len(wiring.start_calls) == 1
+
+
 def test_scale_falls_back_to_reinstalling_when_runtimes_cannot_be_carried(wiring):
     _one_v14_bench(wiring, tar_rc=2)
 
