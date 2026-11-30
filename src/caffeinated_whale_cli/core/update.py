@@ -1732,10 +1732,19 @@ def update(
         backed_up: list[bool] = []
 
         def before_change() -> None:
-            # The safety backup, once, after the checks passed and before the first
-            # change to a site (a --with-deps install inside the checks, else the reset).
+            # Once, after the checks passed and before the first change to a site (a
+            # --with-deps install inside the checks, else the reset): every site's
+            # stale locks are cleared (a held migrate lock refuses here, before any
+            # backup - captain 2026-10-28), then the safety backup.
             if core_reset and not backed_up:
                 backed_up.append(True)
+                _unlock_every_site(
+                    frappe_container,
+                    bench_path,
+                    project_name=project_name,
+                    emit=emit,
+                    warnings=warnings,
+                )
                 _safety_backups(
                     frappe_container, project_name, bench_path, backup=backup, emit=emit
                 )
@@ -1852,17 +1861,6 @@ def _update_apps(  # noqa: C901 - the state machine's phases are the function
     # clearing (see _restore_pre_maintenance_on_abort). Empty until recorded below, so
     # an abort before the migrate loop finds nothing to restore.
     pre_maintenance: dict[str, bool | None] = {}
-
-    if core_reset:
-        # Captain 2026-10-28: a stale document lock on one site killed a core
-        # update mid-migrate; clear every site's locks folder first, listing them.
-        _unlock_every_site(
-            frappe_container,
-            bench_path,
-            project_name=project_name,
-            emit=emit,
-            warnings=warnings,
-        )
 
     try:
         if core_reset:

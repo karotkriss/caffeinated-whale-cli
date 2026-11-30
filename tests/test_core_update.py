@@ -933,8 +933,8 @@ class TestFrappePreflight:
         assert phases[:4] == [
             ("UpdateStepStart", "preflight"),
             ("UpdatePreflight", None),
-            ("UpdateStepStart", "safety_backup"),  # only after the preflight passed
             ("UpdateStepStart", "unlock_all"),
+            ("UpdateStepStart", "safety_backup"),  # only after the preflight passed
         ]
         preflight_event = next(e for e in events if isinstance(e, UpdatePreflight))
         assert preflight_event.blocked is False
@@ -1009,8 +1009,8 @@ class TestSafetyBackupAfterThePreflight:
         assert kinds.index(("UpdatePreflight", None)) < kinds.index(
             ("UpdateStepStart", "safety_backup")
         )
-        assert kinds.index(("SafetyBackupDone", None)) < kinds.index(
-            ("UpdateStepStart", "unlock_all")
+        assert kinds.index(("UpdateStepStart", "unlock_all")) < kinds.index(
+            ("UpdateStepStart", "safety_backup")
         )
         done = next(e for e in events if isinstance(e, core_update.SafetyBackupDone))
         assert done.sets == ["proj/a.localhost/x", "proj/b.localhost/x"]
@@ -1043,6 +1043,24 @@ class TestSafetyBackupAfterThePreflight:
 
         assert exc.value.code == "backups.safety_failed"
         assert not any("git reset --hard" in str(c) for c in wired.calls)
+
+    @pytest.mark.parametrize("preflight", [True, False])
+    def test_a_held_migrate_lock_refuses_before_the_first_backup(
+        self, monkeypatch, wired, preflight_finds, captured, preflight
+    ):
+        preflight_finds()
+        wired.unlock_output = "a.localhost\nb.localhost\n"
+        monkeypatch.setattr(
+            core_update.bench_ops,
+            "migrate_lock_held",
+            lambda container, bench_path, site: site == "b.localhost",
+        )
+
+        with pytest.raises(CwcliError) as exc:
+            _update(apps=["frappe"], preflight=preflight)
+
+        assert exc.value.code == "site.migrate_locked"
+        assert captured == []
 
     def test_an_unreadable_site_list_stops_the_update_rather_than_skipping_the_backup(
         self, monkeypatch, wired, preflight_finds, captured
