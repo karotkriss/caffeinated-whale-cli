@@ -242,6 +242,11 @@ def list_apps(
     installed: bool = typer.Option(
         False, "--installed", "-i", help="Also show apps installed per site (all sites by default)."
     ),
+    check_remotes: bool = typer.Option(
+        False,
+        "--check-remotes",
+        help="Also check each app remote answers (read-only git ls-remote, 8s each).",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Output as JSON."),
     yes: bool = typer.Option(
         False, "--yes", "-y", help="Auto-start stopped containers without prompting."
@@ -258,6 +263,7 @@ def list_apps(
             bench_path=resolved,
             sites=sites,
             installed=installed,
+            check_remotes=check_remotes,
             on_event=_make_renderer(json_output=json_output, verbose=verbose),
         )
     except CwcliError as e:
@@ -311,7 +317,7 @@ def list_apps(
                 flag += " [yellow](credentials in URL)[/yellow]"
             if r.reachable is False:
                 flag += " [red](unreachable)[/red]"
-            elif r.reachable is None:
+            elif r.reachable is None and check_remotes:
                 flag += " [dim](not checked)[/dim]"
             console.print(f"      [dim]{r.name}[/dim] {escape(r.url)}{flag}")
     if not listing.available:

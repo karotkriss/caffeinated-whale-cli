@@ -1897,6 +1897,11 @@ def axi_apps_list(
     installed: bool = typer.Option(
         False, "--installed", help="Also report apps installed per site (all sites by default)."
     ),
+    check_remotes: bool = typer.Option(
+        False,
+        "--check-remotes",
+        help="Also check each app remote answers (read-only git ls-remote, 8s each).",
+    ),
 ) -> None:
     """List a bench's available apps, and (with --installed/--site) installed per site.
 
@@ -1915,9 +1920,11 @@ def axi_apps_list(
     starting a container is UI-coupled, so an agent composes `cwcli axi start`
     then this verb.
 
-    `remotes` lists every app's git remotes (URL credentials masked), each checked
-    with a bounded read-only `git ls-remote`; a URL with inline credentials or a
-    remote that cannot be reached is a warning, never a failed exit.
+    `remotes` lists every app's git remotes (URL credentials masked); a URL with
+    inline credentials is a warning. `--check-remotes` also checks each remote with a
+    bounded read-only `git ls-remote` through the credential bridge, filling
+    `reachable`/`error` (null without the flag); an unreachable or unchecked remote
+    is a warning, never a failed exit.
 
     `axi apps uninstall` deliberately does NOT exist (captain-locked,
     2026-07-15): letting an agent destroy site data is a product decision on
@@ -1931,6 +1938,7 @@ def axi_apps_list(
             bench=bench,
             sites=list(sites) if sites else None,
             installed=installed,
+            check_remotes=check_remotes,
         )
     except CwcliError as error:
         emit_axi_error(error)

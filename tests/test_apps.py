@@ -42,6 +42,7 @@ def _no_dependency_tier(monkeypatch):
     (``test_update_dependencies.py``), so here it finds nothing."""
     monkeypatch.setattr(core_update, "_dependency_facts", lambda *a, **k: [])
 
+
 # ------------------------------------------------------------------- fake container
 
 
@@ -248,6 +249,7 @@ def test_list_available_apps_json(wired, monkeypatch, capsys):
         bench_path=None,
         sites=[],
         installed=False,
+        check_remotes=False,
         json_output=True,
         yes=False,
         verbose=False,
@@ -270,6 +272,7 @@ def test_list_installed_all_sites_default(wired, monkeypatch, capsys):
         bench_path=None,
         sites=[],
         installed=True,
+        check_remotes=False,
         json_output=True,
         yes=False,
         verbose=False,
@@ -295,6 +298,7 @@ def test_list_multibench_no_selector_refuses(wired, monkeypatch):
             bench_path=None,
             sites=[],
             installed=False,
+            check_remotes=False,
             json_output=True,
             yes=False,
             verbose=False,
@@ -317,6 +321,7 @@ def test_list_installed_read_failure_exits_nonzero_json(wired, monkeypatch, caps
             bench_path=None,
             sites=[],
             installed=True,
+            check_remotes=False,
             json_output=True,
             yes=False,
             verbose=False,
@@ -342,6 +347,7 @@ def test_list_installed_read_failure_exits_nonzero_human(wired, monkeypatch, cap
             bench_path=None,
             sites=[],
             installed=True,
+            check_remotes=False,
             json_output=False,
             yes=False,
             verbose=False,
@@ -1895,6 +1901,7 @@ def test_capture_path_reports_cwclierror_cleanly(wired, monkeypatch, capsys):
             bench_path=None,
             sites=["a.localhost"],
             installed=True,
+            check_remotes=False,
             json_output=True,
             yes=False,
             verbose=False,
@@ -2053,6 +2060,7 @@ def test_list_human_flags_symlink_and_wrong_copy(wired, monkeypatch, capsys):
         bench_path=None,
         sites=[],
         installed=False,
+        check_remotes=False,
         json_output=False,
         yes=False,
         verbose=False,

@@ -541,10 +541,16 @@ def list_apps(
     bench_path: str | None = None,
     sites: list[str] | None = None,
     installed: bool = False,
+    check_remotes: bool = False,
     auto_start: bool = False,
     on_event: OnEvent | None = None,
 ) -> Result[AppsListing]:
     """List apps available in a bench, and (with ``sites``/``installed``) per site.
+
+    Each app's git remotes are always read (credentials masked). Only
+    ``check_remotes`` opens the credential bridge and probes each one with a bounded
+    ``git ls-remote``; otherwise ``reachable`` stays None and nothing leaves the
+    container.
 
     A pure read: it emits no progress and no output, only the :class:`AppsCommand`
     trace of the reads it performs, so a ``--verbose`` frontend can echo them. The
@@ -577,10 +583,11 @@ def list_apps(
     if remotes is None:
         warnings.append(Message("app.remotes_unread", "Could not read the apps' git remotes."))
     else:
-        remotes = git_remotes.check_reachable(frappe_container, path, remotes)
+        if check_remotes:
+            remotes = git_remotes.check_reachable(frappe_container, path, remotes)
         warnings.extend(git_remotes.warnings_for(remotes, project_name, path))
         unchecked = sorted({f"{r.app}/{r.name}" for r in remotes if r.reachable is None})
-        if unchecked:
+        if check_remotes and unchecked:
             warnings.append(
                 Message(
                     "app.remotes_unchecked",

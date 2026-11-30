@@ -56,7 +56,7 @@ def container(monkeypatch):
 
 def test_available_apps_are_one_toon_document_on_stdout(container, capsys):
     with pytest.raises(typer.Exit) as exc:
-        axi_mod.axi_apps_list("proj", bench=None, sites=None, installed=False)
+        axi_mod.axi_apps_list("proj", bench=None, sites=None, installed=False, check_remotes=False)
 
     assert exc.value.exit_code == 0
     out = capsys.readouterr().out
@@ -69,7 +69,7 @@ def test_available_apps_are_one_toon_document_on_stdout(container, capsys):
 def test_installed_per_site_reports_only_app_names(container, capsys):
     """A real bench prints `<name> <version> <branch>`; the agent gets the name."""
     with pytest.raises(typer.Exit) as exc:
-        axi_mod.axi_apps_list("proj", bench=None, sites=None, installed=True)
+        axi_mod.axi_apps_list("proj", bench=None, sites=None, installed=True, check_remotes=False)
 
     assert exc.value.exit_code == 0
     out = capsys.readouterr().out
@@ -83,7 +83,7 @@ def test_a_failed_site_read_exits_one_and_still_emits_the_document(container, ca
     container.fail_on = ["execute frappe.get_installed_apps"]
 
     with pytest.raises(typer.Exit) as exc:
-        axi_mod.axi_apps_list("proj", bench=None, sites=None, installed=True)
+        axi_mod.axi_apps_list("proj", bench=None, sites=None, installed=True, check_remotes=False)
 
     assert exc.value.exit_code == 1
     assert "a.localhost" in capsys.readouterr().out
@@ -94,7 +94,7 @@ def test_a_stopped_project_is_a_usage_error_naming_start(monkeypatch, container,
     container.status = "exited"
 
     with pytest.raises(typer.Exit) as exc:
-        axi_mod.axi_apps_list("proj", bench=None, sites=None, installed=False)
+        axi_mod.axi_apps_list("proj", bench=None, sites=None, installed=False, check_remotes=False)
 
     assert exc.value.exit_code == 2
     out = capsys.readouterr().out
@@ -111,7 +111,7 @@ def test_multibench_with_no_selector_is_a_usage_error_listing_the_benches(
     )
 
     with pytest.raises(typer.Exit) as exc:
-        axi_mod.axi_apps_list("proj", bench=None, sites=None, installed=False)
+        axi_mod.axi_apps_list("proj", bench=None, sites=None, installed=False, check_remotes=False)
 
     assert exc.value.exit_code == 2
     out = capsys.readouterr().out
@@ -128,7 +128,7 @@ def test_a_missing_project_is_a_structured_error_exit_one(monkeypatch, capsys):
     monkeypatch.setattr(core_docker, "get_frappe_container", _boom)
 
     with pytest.raises(typer.Exit) as exc:
-        axi_mod.axi_apps_list("nope", bench=None, sites=None, installed=False)
+        axi_mod.axi_apps_list("nope", bench=None, sites=None, installed=False, check_remotes=False)
 
     assert exc.value.exit_code == 1
     assert "error:" in capsys.readouterr().out
@@ -141,7 +141,7 @@ def test_the_verbose_command_trace_never_reaches_the_document(container, capsys)
     would put `$ ls -1 apps` in the structured document.
     """
     with pytest.raises(typer.Exit):
-        axi_mod.axi_apps_list("proj", bench=None, sites=None, installed=True)
+        axi_mod.axi_apps_list("proj", bench=None, sites=None, installed=True, check_remotes=False)
 
     out = capsys.readouterr().out
     assert "ls -1 apps" not in out
@@ -411,7 +411,7 @@ def test_apps_list_surfaces_symlink_and_wrong_copy_flags(monkeypatch, container,
     monkeypatch.setattr(resolvers, "resolve_app_imports", _fake)
 
     with pytest.raises(typer.Exit) as exc:
-        axi_mod.axi_apps_list("proj", bench=None, sites=None, installed=False)
+        axi_mod.axi_apps_list("proj", bench=None, sites=None, installed=False, check_remotes=False)
 
     assert exc.value.exit_code == 0  # a read is still ok even when it flags
     out = capsys.readouterr().out

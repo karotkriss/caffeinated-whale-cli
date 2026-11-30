@@ -15,6 +15,7 @@ returns is plain serializable data.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import shlex
@@ -402,13 +403,52 @@ def test_list_says_so_when_remote_reachability_could_not_be_checked(monkeypatch,
         lambda *a, **k: (_ for _ in ()).throw(OSError("workspace not writable")),
     )
 
-    result = core_apps.list_apps("proj")
+    result = core_apps.list_apps("proj", check_remotes=True)
 
     [remote] = result.data.remotes
     assert remote.reachable is None
     [warning] = [w for w in result.warnings if w.code == "app.remotes_unchecked"]
     assert "frappe/upstream" in warning.text
     assert result.data.ok is True
+
+
+def _recording_bridge(monkeypatch):
+    opened = []
+
+    @contextlib.contextmanager
+    def bridge(container, bench_path):
+        opened.append(bench_path)
+        yield
+
+    monkeypatch.setattr(core_apps.git_remotes.credbridge, "credential_bridge", bridge)
+    return opened
+
+
+def test_a_plain_list_stays_a_read_with_no_probe_and_no_bridge(monkeypatch, container):
+    """Without --check-remotes the list shows remotes but makes no network call and
+    never borrows host credentials: no bridge, no ls-remote, reachable left null."""
+    _cache(monkeypatch, [{"path": BENCH}])
+    container.app_remotes = {"frappe": ["https://github.com/frappe/frappe"]}
+    opened = _recording_bridge(monkeypatch)
+
+    result = core_apps.list_apps("proj")
+
+    [remote] = result.data.remotes
+    assert remote.reachable is None
+    assert opened == []
+    assert not any("ls-remote" in str(c) for c in container.calls)
+    assert "app.remotes_unchecked" not in [w.code for w in result.warnings]
+
+
+def test_check_remotes_probes_each_remote_through_the_bridge(monkeypatch, container):
+    _cache(monkeypatch, [{"path": BENCH}])
+    container.app_remotes = {"frappe": ["https://github.com/frappe/frappe"]}
+    opened = _recording_bridge(monkeypatch)
+
+    core_apps.list_apps("proj", check_remotes=True)
+
+    assert opened == [BENCH]
+    assert any("ls-remote" in str(c) for c in container.calls)
 
 
 def test_installed_apps_rejects_the_stale_v14_list_surface(monkeypatch, container):

@@ -1315,10 +1315,12 @@ cwcli apps checkout [OPTIONS] PROJECT_NAME APP REF
 
 **`apps list`** - lists apps available in the bench (live `ls apps/`); with `--installed`/`--site` it also lists the apps installed per site (all sites by default, grouped by site).
 It flags an app whose `apps/<app>` is a symlink (naming the real directory it points at) and, more seriously, an app whose imported copy differs from `apps/<app>` (the bench's Python actually imports a different copy, so operating on `apps/<app>` leaves the site running stale code); in `--json` an `app_copies` array carries the same detail for any flagged app.
-It also shows each app's git remotes (name and URL, with any `user:token@` in the URL masked) and checks each one with a read-only `git ls-remote` bounded to 8 seconds, run through the credential bridge so a private repository answers as it would during `apps update`.
-It warns about a remote whose URL carries inline credentials (a token written into `.git/config` expires silently and bypasses the credential bridge; the warning names the `git remote set-url` that removes it) and about a remote that cannot be reached, so an update does not discover either after its backups and maintenance window.
+It also shows each app's git remotes (name and URL, with any `user:token@` in the URL masked) and warns about a remote whose URL carries inline credentials (a token written into `.git/config` expires silently and bypasses the credential bridge; the warning names the bench and the `git remote set-url` that removes it).
+A plain list stays a read: it makes no network call and does not use the credential bridge.
+`--check-remotes` also checks each remote on demand with a read-only `git ls-remote` bounded to 8 seconds, run through the credential bridge so a private repository answers as it would during `apps update`, and warns about a remote that cannot be reached or could not be checked.
+A core update (`apps update <project> frappe`) runs its own preflight (described below), which refuses an unreachable remote before anything changes; `--check-remotes` lets you check every app's remotes on demand before any update.
 These are warnings: they never change the exit code, and cwcli never changes a remote itself.
-In `--json` a `remotes` array carries `app`, `name`, the masked `url`, `inline_credentials`, `reachable` and `error`.
+In `--json` a `remotes` array carries `app`, `name`, the masked `url`, `inline_credentials`, `reachable` and `error` (`reachable` is null without `--check-remotes`).
 `cwcli inspect`, `cwcli axi inspect` (as `git_remotes`, on a live read) and the web UI's bench Apps tab show the same remotes and the inline-credential warning without the network check.
 
 **`apps install`** - ensures each app is present on the bench, then installs it on the target site(s).
