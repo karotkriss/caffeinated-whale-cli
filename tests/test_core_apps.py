@@ -391,6 +391,26 @@ def test_list_shows_each_remote_masked_and_flags_inline_credentials(monkeypatch,
     assert result.data.ok is True
 
 
+def test_list_says_so_when_remote_reachability_could_not_be_checked(monkeypatch, container):
+    """An unchecked remote must not read like one that answered: the probe gave no
+    answer for it, so the list warns instead of staying silent."""
+    _cache(monkeypatch, [{"path": BENCH}])
+    container.app_remotes = {"frappe": ["https://github.com/frappe/frappe"]}
+    monkeypatch.setattr(
+        core_apps.git_remotes.credbridge,
+        "credential_bridge",
+        lambda *a, **k: (_ for _ in ()).throw(OSError("workspace not writable")),
+    )
+
+    result = core_apps.list_apps("proj")
+
+    [remote] = result.data.remotes
+    assert remote.reachable is None
+    [warning] = [w for w in result.warnings if w.code == "app.remotes_unchecked"]
+    assert "frappe/upstream" in warning.text
+    assert result.data.ok is True
+
+
 def test_installed_apps_rejects_the_stale_v14_list_surface(monkeypatch, container):
     """The safety read uses the global that install updates, not v14's stale singleton."""
     container.installed = {"a.localhost": ["frappe 14.0.0 version-14", "payments 1.0.0 version-14"]}

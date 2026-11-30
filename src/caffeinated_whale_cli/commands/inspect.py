@@ -251,8 +251,8 @@ def inspect(
         if result.data.served_from == "cache"
         else core_inspect.bench_git_remotes(project_name, [b["path"] for b in bench_instances_data])
     )
-    for remotes in remotes_by_bench.values():
-        for warning in git_remotes.warnings_for(remotes, project_name):
+    for bench_path, remotes in remotes_by_bench.items():
+        for warning in git_remotes.warnings_for(remotes, project_name, bench_path):
             console_err.print(f"[yellow]Warning:[/yellow] {escape(warning.text)}")
 
     if json_output:

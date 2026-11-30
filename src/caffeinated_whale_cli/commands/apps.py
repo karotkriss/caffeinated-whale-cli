@@ -311,6 +311,8 @@ def list_apps(
                 flag += " [yellow](credentials in URL)[/yellow]"
             if r.reachable is False:
                 flag += " [red](unreachable)[/red]"
+            elif r.reachable is None:
+                flag += " [dim](not checked)[/dim]"
             console.print(f"      [dim]{r.name}[/dim] {escape(r.url)}{flag}")
     if not listing.available:
         console.print("  [dim](none)[/dim]")

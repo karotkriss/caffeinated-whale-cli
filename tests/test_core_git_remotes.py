@@ -87,7 +87,7 @@ def test_the_real_check_answers_per_remote_and_never_leaks_the_credential(tmp_pa
     assert by_name["gone"].reachable is False and by_name["gone"].error
     assert by_name["ci"].reachable is False
     assert by_name["ci"].inline_credentials is True
-    warnings = git_remotes.warnings_for(checked, "proj")
+    warnings = git_remotes.warnings_for(checked, "proj", bench)
     assert {w.code for w in warnings} == {
         "app.remote_inline_credentials",
         "app.remote_unreachable",
@@ -117,6 +117,58 @@ def test_a_timeout_is_reported_as_unreachable():
 
 def test_the_inline_credential_remedy_names_the_credential_free_url():
     rows = git_remotes.to_remotes([("app", "upstream", f"https://u:{SECRET}@host/org/app")])
-    [warning] = git_remotes.warnings_for(rows, "proj")
+    [warning] = git_remotes.warnings_for(rows, "proj", "/workspace/b1")
     assert "remote set-url upstream https://host/org/app" in warning.text
     assert SECRET not in warning.text
+
+
+def test_the_remedy_names_the_bench_it_applies_to():
+    # Two benches with the same bad remote must give two distinguishable warnings,
+    # each with an `open` command that lands in that bench (`--path` is open's flag).
+    rows = git_remotes.to_remotes([("app", "upstream", f"https://u:{SECRET}@host/org/app")])
+    [w1] = git_remotes.warnings_for(rows, "proj", "/workspace/b1")
+    [w2] = git_remotes.warnings_for(rows, "proj", "/workspace/b2")
+    assert "`cwcli open proj --path /workspace/b1`" in w1.text
+    assert w1.text != w2.text
+    assert w1.detail["bench"] == "/workspace/b1"
+
+
+def test_the_ssh_remedy_keeps_the_ssh_login():
+    # ssh://host/... without `git@` logs in as the container user and breaks the remote.
+    rows = git_remotes.to_remotes([("app", "origin", f"ssh://git:{SECRET}@host/org/app")])
+    [warning] = git_remotes.warnings_for(rows, "proj", "/b")
+    assert "remote set-url origin ssh://git@host/org/app" in warning.text
+    assert SECRET not in warning.text
+
+
+def test_probes_run_in_bounded_batches(tmp_path, monkeypatch):
+    # The credential bridge answers one request at a time, so all probes at once
+    # would queue private remotes past the timeout. Each fake `git` records how many
+    # probes are live at once.
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    live = tmp_path / "live"
+    live.mkdir()
+    peak = tmp_path / "peak"
+    (fake_bin / "git").write_text(
+        "#!/bin/sh\n"
+        f'touch "{live}/$$"; n=$(ls "{live}" | wc -l); echo "$n" >> "{peak}"\n'
+        f'sleep 0.3; rm -f "{live}/$$"\n'
+    )
+    (fake_bin / "git").chmod(0o755)
+    bench = tmp_path / "bench"
+    lines = []
+    for i in range(10):
+        (bench / "apps" / f"a{i}").mkdir(parents=True)
+        lines.append((f"a{i}", "origin", "https://github.com/org/app"))
+
+    class Local:
+        def exec_run(self, cmd, workdir):
+            env = {"PATH": f"{fake_bin}:/usr/bin:/bin"}
+            done = subprocess.run(cmd, cwd=workdir, capture_output=True, env=env)
+            return done.returncode, done.stdout
+
+    monkeypatch.setattr(git_remotes, "REMOTE_CONCURRENCY", 3)
+    checked = git_remotes.check_reachable(Local(), str(bench), git_remotes.to_remotes(lines))
+    assert all(r.reachable is True for r in checked)
+    assert 1 < max(int(n) for n in peak.read_text().split()) <= 3

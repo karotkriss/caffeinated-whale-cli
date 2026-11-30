@@ -578,7 +578,17 @@ def list_apps(
         warnings.append(Message("app.remotes_unread", "Could not read the apps' git remotes."))
     else:
         remotes = git_remotes.check_reachable(frappe_container, path, remotes)
-        warnings.extend(git_remotes.warnings_for(remotes, project_name))
+        warnings.extend(git_remotes.warnings_for(remotes, project_name, path))
+        unchecked = sorted({f"{r.app}/{r.name}" for r in remotes if r.reachable is None})
+        if unchecked:
+            warnings.append(
+                Message(
+                    "app.remotes_unchecked",
+                    "Could not check whether these app remotes can be reached: "
+                    f"{', '.join(unchecked)}.",
+                    detail={"remotes": unchecked, "bench": path},
+                )
+            )
 
     installed_by_site: dict[str, list[str] | None] = {}
     if installed or sites:

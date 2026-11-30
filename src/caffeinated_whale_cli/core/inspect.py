@@ -1034,7 +1034,7 @@ def inspect(
         )
 
     for b in benches:
-        warnings.extend(git_remotes.warnings_for(b.git_remotes or [], project_name))
+        warnings.extend(git_remotes.warnings_for(b.git_remotes or [], project_name, b.path))
 
     return Result(
         status=raw.status,
