@@ -107,8 +107,11 @@ class TestLaunch:
                 return super().exec_run(cmd, **kwargs)
 
         repaired = []
+        aligned = []
         monkeypatch.setattr(
-            core_scale, "align_container_user_to_host", lambda *a, **k: (False, None)
+            core_scale,
+            "align_container_user_to_host",
+            lambda *a, **k: aligned.append(k.get("uid_override")) or (False, None),
         )
         monkeypatch.setattr(
             core_scale,
@@ -117,9 +120,10 @@ class TestLaunch:
         )
         wire(Leftover(ps="1 0 5 0.0 1000 /sbin/init\n", cwds={}))
 
-        result = core_start.start("proj")
+        result = core_start.start("proj", uid_override=1234)
 
         assert result.status is Status.OK
+        assert aligned == [1234]
         assert calls == [
             ["tar", "-C", "/home/frappe", "--skip-old-files", "-xf", archive],
             ["rm", "-f", archive],

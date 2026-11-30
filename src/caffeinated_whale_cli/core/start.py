@@ -318,7 +318,9 @@ def _start_bench(
 
     from .scale import restore_leftover_runtimes
 
-    restore_leftover_runtimes(frappe_container, [resolved_path], None, warnings)
+    restore_leftover_runtimes(
+        frappe_container, [resolved_path], None, warnings, uid_override=uid_override
+    )
 
     # Persistent credential bridge (opt-in): wire this instance in on every launch
     # - the same cheap per-launch fixup slot as the uid re-align above, so a

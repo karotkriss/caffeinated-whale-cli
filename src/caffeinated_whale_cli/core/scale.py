@@ -394,14 +394,20 @@ def _restore_runtimes(container, archive: str, warnings: list[Message]) -> None:
 
 
 def restore_leftover_runtimes(
-    container, bench_paths: list[str], on_event: OnEvent | None, warnings: list[Message]
+    container,
+    bench_paths: list[str],
+    on_event: OnEvent | None,
+    warnings: list[Message],
+    *,
+    uid_override: int | None = None,
 ) -> list[str]:
     """Restore the runtimes archive a scale that failed after its recreation left
     beside the benches, then repair any bench still broken.
 
     A no-op returning ``[]`` when no archive is there; otherwise returns the bench
     paths the repair re-installed. Called by ``scale`` (no-op path included) and
-    ``core.start``, the two retries the failure hint names.
+    ``core.start``, the two retries the failure hint names. ``uid_override`` is
+    ``core.start``'s own, so this align never undoes the start's ``--uid`` remap.
     """
     archive = _carry_path(bench_paths)
     try:
@@ -411,7 +417,9 @@ def restore_leftover_runtimes(
     if _decode(output).strip() != "present":
         return []
     _emit(on_event, f"Restoring the runtimes a previous scale saved to {archive}")
-    _, remap_err = align_container_user_to_host(container, chown_home=True, bench_paths=bench_paths)
+    _, remap_err = align_container_user_to_host(
+        container, chown_home=True, bench_paths=bench_paths, uid_override=uid_override
+    )
     if remap_err:
         warnings.append(Message("scale.uid_align_failed", remap_err))
     _restore_runtimes(container, archive, warnings)
