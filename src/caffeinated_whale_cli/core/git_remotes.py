@@ -228,7 +228,7 @@ def warnings_for(remotes: list[AppRemote], project: str, bench_path: str) -> lis
                 Message(
                     "app.remote_unreachable",
                     f"App '{r.app}' remote '{r.name}' ({r.url}) in bench {bench_path} could "
-                    f"not be reached ({r.error}); an update that fetches from it will fail.",
+                    f"not be reached ({r.error}); a fetch from it will fail.",
                     detail={
                         "app": r.app,
                         "remote": r.name,
