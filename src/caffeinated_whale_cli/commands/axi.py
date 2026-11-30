@@ -1495,10 +1495,14 @@ def axi_inspect(
     ``axi status``/``axi logs``/``axi apps`` take); an unknown selector is a
     ``bench.not_found`` error (exit 1). Every tier still refreshes/caches every
     bench regardless of the selector - only the emitted report is narrowed.
+
+    A live (non-cache) read also reports each bench's ``git_remotes``: every app
+    remote's name and URL with credentials masked, and a warning for any URL that
+    carries inline credentials. Reachability is checked by ``axi apps list``.
     """
     refresh = "full" if update else ("cache_only" if no_refresh else "auto")
     try:
-        result = core_inspect.inspect(project, refresh=refresh, bench=bench)
+        result = core_inspect.inspect(project, refresh=refresh, bench=bench, app_remotes=True)
     except CwcliError as error:
         emit_axi_error(error)
         raise typer.Exit(exit_for(error.kind)) from None
@@ -1910,6 +1914,10 @@ def axi_apps_list(
     `axi backup`/`axi unlock`/`axi apps update`. There is deliberately no --yes:
     starting a container is UI-coupled, so an agent composes `cwcli axi start`
     then this verb.
+
+    `remotes` lists every app's git remotes (URL credentials masked), each checked
+    with a bounded read-only `git ls-remote`; a URL with inline credentials or a
+    remote that cannot be reached is a warning, never a failed exit.
 
     `axi apps uninstall` deliberately does NOT exist (captain-locked,
     2026-07-15): letting an agent destroy site data is a product decision on

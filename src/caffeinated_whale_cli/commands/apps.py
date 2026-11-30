@@ -33,6 +33,7 @@ import json
 import sys
 
 import typer
+from rich.markup import escape
 
 from ..core import apps as core_apps
 from ..core.apps import AppsAnnounce, AppsCommand, AppsOutput, AppsStepEnd
@@ -282,7 +283,11 @@ def list_apps(
         # Only apps with something to flag; a clean bench keeps the historical shape.
         if flagged:
             doc["app_copies"] = [dataclasses.asdict(c) for c in flagged]
+        doc["remotes"] = (
+            None if listing.remotes is None else [dataclasses.asdict(r) for r in listing.remotes]
+        )
         typer.echo(json.dumps(doc, indent=2))
+        _print_remote_warnings(result.warnings)
         if not listing.ok:
             raise typer.Exit(code=1)
         return
@@ -298,6 +303,15 @@ def list_apps(
             console.print(f"  • [cyan]{a}[/cyan] [dim](→ {c.resolved_path})[/dim]")
         else:
             console.print(f"  • [cyan]{a}[/cyan]")
+        for r in listing.remotes or []:
+            if r.app != a:
+                continue
+            flag = ""
+            if r.inline_credentials:
+                flag += " [yellow](credentials in URL)[/yellow]"
+            if r.reachable is False:
+                flag += " [red](unreachable)[/red]"
+            console.print(f"      [dim]{r.name}[/dim] {escape(r.url)}{flag}")
     if not listing.available:
         console.print("  [dim](none)[/dim]")
     if installed or sites:
@@ -308,8 +322,16 @@ def list_apps(
             else:
                 for a in site_apps:
                     console.print(f"  • [cyan]{a}[/cyan]")
+    _print_remote_warnings(result.warnings)
     if not listing.ok:
         raise typer.Exit(code=1)
+
+
+def _print_remote_warnings(warnings) -> None:
+    """The remote warnings (inline credentials, unreachable) on stderr; URLs are masked."""
+    for w in warnings:
+        if w.code.startswith("app.remote"):
+            stderr_console.print(f"[yellow]Warning:[/yellow] {escape(w.text)}")
 
 
 # `ls` is the natural guess for `list` (#231); hidden so `--help` keeps one name.

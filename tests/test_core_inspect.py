@@ -866,6 +866,25 @@ class TestAppRemotes:
             "field_service": ["https://gitlab.example.com/example-group/sub-group/field-service"]
         }
 
+    def test_each_remote_is_named_masked_and_inline_credentials_warned(self, wired):
+        store, _writes, install = wired
+        _seed(store)
+        container = _RemotesContainer(apps=["frappe"], sites={"dev.local": ["frappe 15.0.0"]})
+        container.remotes = {"upstream": "https://ci:tok-SECRET@gitlab.com/org/field_service"}
+        install(container)
+
+        result = core_inspect.inspect("proj", app_remotes=True)
+
+        [remote] = result.data.benches[0].git_remotes
+        assert (remote.app, remote.name, remote.url, remote.inline_credentials) == (
+            "field_service",
+            "upstream",
+            "https://***@gitlab.com/org/field_service",
+            True,
+        )
+        assert "app.remote_inline_credentials" in [w.code for w in result.warnings]
+        assert "tok-SECRET" not in repr(result)
+
     def test_the_remote_a_checkout_fetches_from_comes_first(self, wired):
         store, _writes, install = wired
         _seed(store)
@@ -917,3 +936,4 @@ class TestAppRemotes:
 
         assert result.data.served_from == "partial"
         assert result.data.benches[0].app_remotes is None
+        assert result.data.benches[0].git_remotes is None

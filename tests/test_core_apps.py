@@ -371,6 +371,26 @@ def test_list_does_not_read_sites_unless_asked(monkeypatch, container):
     assert not any("frappe.get_installed_apps" in c for c in container.calls)
 
 
+def test_list_shows_each_remote_masked_and_flags_inline_credentials(monkeypatch, container):
+    """The remote is the first thing an update touches; a token written into it
+    expires silently, so the list shows the remote and warns, without failing."""
+    _cache(monkeypatch, [{"path": BENCH}])
+    container.app_remotes = {"frappe": ["https://ci:tok-SECRET@gitlab.com/org/frappe.git"]}
+
+    result = core_apps.list_apps("proj")
+
+    [remote] = result.data.remotes
+    assert (remote.app, remote.name, remote.url) == (
+        "frappe",
+        "upstream",
+        "https://***@gitlab.com/org/frappe.git",
+    )
+    assert remote.inline_credentials is True
+    assert "app.remote_inline_credentials" in [w.code for w in result.warnings]
+    assert "tok-SECRET" not in repr(result)
+    assert result.data.ok is True
+
+
 def test_installed_apps_rejects_the_stale_v14_list_surface(monkeypatch, container):
     """The safety read uses the global that install updates, not v14's stale singleton."""
     container.installed = {"a.localhost": ["frappe 14.0.0 version-14", "payments 1.0.0 version-14"]}

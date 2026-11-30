@@ -42,11 +42,12 @@ from pathlib import PurePosixPath
 from docker.errors import DockerException
 
 from ..utils import bench_sites
-from . import app_deps, bench_read, credbridge, resolvers, supervision
-from .app_catalog import fetch_rank, remote_key
+from . import app_deps, bench_read, credbridge, git_remotes, resolvers, supervision
+from .app_catalog import remote_key
 from .envelope import Choice, Message, Result, Status
 from .errors import CwcliError, ErrorKind
 from .exec_stream import ExecChunk, exec_stream
+from .git_remotes import fetch_rank
 
 # ------------------------------------------------------------------------------ DTOs
 
@@ -66,6 +67,9 @@ class AppsListing:
     # imports a DIFFERENT copy than apps/<app> (the BUG-10 hint). See
     # resolvers.resolve_app_imports.
     app_copies: list[resolvers.AppImport] = field(default_factory=list)
+    # Every app's git remotes, credentials masked, each checked with a bounded
+    # ls-remote. None when the remotes could not be read. See core.git_remotes.
+    remotes: list[git_remotes.AppRemote] | None = None
     ok: bool = True  # False iff any site's read failed
 
 
@@ -225,21 +229,17 @@ def app_remotes(frappe_container, bench_path: str) -> dict[str, list[str]] | Non
     One exec for the whole bench; a failed read is None, never an empty map that would
     read as "no remotes" (the fetch then falls back to the directory name).
     """
-    script = (
-        'for f in apps/*/.git/config; do [ -f "$f" ] && '
-        'awk -v f="$f" \'/^[ \t]*\\[/ { inr = ($0 ~ /^[ \t]*\\[remote /); name = $2 } '
-        'inr && $1 == "url" && $2 == "=" { print f "\\t" name "\\t" $3 }\' "$f"; done; true'
-    )
-    exit_code, output = frappe_container.exec_run(["sh", "-c", script], workdir=bench_path)
-    if exit_code not in (0, None):
-        return None
+    lines = git_remotes.remote_lines(frappe_container, bench_path)
+    return None if lines is None else remote_keys(lines)
+
+
+def remote_keys(lines: list[tuple[str, str, str]]) -> dict[str, list[str]]:
+    """:func:`app_remotes` over an already-read :func:`git_remotes.remote_lines`."""
     remotes: dict[str, dict[str, list[str]]] = {}
-    for line in _decode(output).splitlines():
-        path, name, url = (line.split("\t", 2) + ["", ""])[:3]
-        parts = path.split("/")
+    for app, name, url in lines:
         key = remote_key(url)
-        if len(parts) == 4 and key:
-            remotes.setdefault(parts[1], {}).setdefault(name.strip('"]'), []).append(key)
+        if key:
+            remotes.setdefault(app, {}).setdefault(name, []).append(key)
     return {
         app: list(dict.fromkeys(k for n in sorted(named, key=fetch_rank) for k in named[n]))
         for app, named in remotes.items()
@@ -571,6 +571,15 @@ def list_apps(
     imports = resolvers.resolve_app_imports(frappe_container, path, available)
     app_copies = [imports[name] for name in available if name in imports]
 
+    # Show each remote and flag the ones an update would fail on. Warnings only: a
+    # bad remote is a fact about the bench, not a failure of this read.
+    remotes = git_remotes.read_remotes(frappe_container, path)
+    if remotes is None:
+        warnings.append(Message("app.remotes_unread", "Could not read the apps' git remotes."))
+    else:
+        remotes = git_remotes.check_reachable(frappe_container, path, remotes)
+        warnings.extend(git_remotes.warnings_for(remotes, project_name))
+
     installed_by_site: dict[str, list[str] | None] = {}
     if installed or sites:
         targets = _target_sites(frappe_container, path, sites)
@@ -596,6 +605,7 @@ def list_apps(
             available=available,
             installed=installed_by_site,
             app_copies=app_copies,
+            remotes=remotes,
             ok=not any_fail,
         ),
         warnings=warnings,

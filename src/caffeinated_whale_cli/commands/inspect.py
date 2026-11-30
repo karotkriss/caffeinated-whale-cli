@@ -19,13 +19,16 @@ all live in :mod:`caffeinated_whale_cli.core.inspect` (openspec
   deliberately cannot reproduce those bytes - key order and configs differ).
 """
 
+import dataclasses
 import json
 
 import questionary
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.tree import Tree
 
+from ..core import git_remotes
 from ..core import inspect as core_inspect
 from ..core import label as core_label
 from ..core.envelope import Status
@@ -241,6 +244,17 @@ def inspect(
                         f"{outcome.bench_path}; label saved to cache only."
                     )
 
+    # Each app's git remotes (credentials masked), read live, so never on a
+    # cache-served read: that tier promises zero container calls.
+    remotes_by_bench = (
+        {}
+        if result.data.served_from == "cache"
+        else core_inspect.bench_git_remotes(project_name, [b["path"] for b in bench_instances_data])
+    )
+    for remotes in remotes_by_bench.values():
+        for warning in git_remotes.warnings_for(remotes, project_name):
+            console_err.print(f"[yellow]Warning:[/yellow] {escape(warning.text)}")
+
     if json_output:
         # Surface the durable numeric identity alongside any user label so scripts
         # can address a bench with --bench <index|label> across later additions.
@@ -248,6 +262,11 @@ def inspect(
             {"index": bench_instance.get("index", position), **bench_instance}
             for position, bench_instance in enumerate(bench_instances_data)
         ]
+        for bench_out in benches_out:
+            if bench_out["path"] in remotes_by_bench:
+                bench_out["git_remotes"] = [
+                    dataclasses.asdict(r) for r in remotes_by_bench[bench_out["path"]]
+                ]
         result_doc = {"project_name": project_name, "bench_instances": benches_out}
         print(json.dumps(result_doc, indent=2))
     else:
@@ -273,16 +292,22 @@ def inspect(
             for app in bench_instance["available_apps"]:
                 c = copies.get(app)
                 if c and c.get("diverged"):
-                    apps_branch.add(
+                    app_node = apps_branch.add(
                         f"[dim]{app}[/dim] [red](bench imports {c.get('imported_path')}, "
                         f"not apps/{app})[/red]"
                     )
                 elif c and c.get("is_symlink"):
-                    apps_branch.add(
+                    app_node = apps_branch.add(
                         f"[dim]{app}[/dim] [yellow](→ {c.get('resolved_path')})[/yellow]"
                     )
                 else:
-                    apps_branch.add(f"[dim]{app}[/dim]")
+                    app_node = apps_branch.add(f"[dim]{app}[/dim]")
+                for r in remotes_by_bench.get(path, []):
+                    if r.app == app:
+                        flag = (
+                            " [yellow](credentials in URL)[/yellow]" if r.inline_credentials else ""
+                        )
+                        app_node.add(f"[dim]{r.name}[/dim] {escape(r.url)}{flag}")
 
             # Resolve the default site from EITHER common_site_config.json's
             # `default_site` OR the currentsite.txt pointer (recorded as

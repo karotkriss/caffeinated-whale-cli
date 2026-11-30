@@ -49,7 +49,7 @@ import requests
 from docker.errors import DockerException
 
 from ..utils import bench_labels, bench_sites, config_utils, db_utils
-from . import bench_read, resolvers
+from . import bench_read, git_remotes, resolvers
 from . import docker as core_docker
 from .envelope import Message, Result, Status
 from .errors import CwcliError, ErrorKind
@@ -109,6 +109,10 @@ class BenchInfo:
     # whenever they were not read (not asked, a cache-served read, or a failed exec),
     # so "no remotes" is only ever a real answer.
     app_remotes: dict[str, list[str]] | None = None
+    # The same read, per remote: its name and its URL with credentials masked, and
+    # whether the URL carries inline credentials. Present and absent exactly when
+    # ``app_remotes`` is. See core.git_remotes.
+    git_remotes: list[git_remotes.AppRemote] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -918,7 +922,7 @@ def _with_app_remotes(project_name: str, benches: list[BenchInfo]) -> list[Bench
 
     try:
         container = core_docker.get_frappe_container(project_name)
-        read = [core_apps.app_remotes(container, b.path) for b in benches]
+        read = [git_remotes.remote_lines(container, b.path) for b in benches]
     except (CwcliError, DockerException, requests.RequestException):
         return benches
     return [
@@ -929,9 +933,28 @@ def _with_app_remotes(project_name: str, benches: list[BenchInfo]) -> list[Bench
                 if remotes is None
                 else {app: [f"https://{k}" for k in keys] for app, keys in sorted(remotes.items())}
             ),
+            git_remotes=None if lines is None else git_remotes.to_remotes(lines),
         )
-        for b, remotes in zip(benches, read, strict=True)
+        for b, lines, remotes in zip(
+            benches,
+            read,
+            [None if lines is None else core_apps.remote_keys(lines) for lines in read],
+            strict=True,
+        )
     ]
+
+
+def bench_git_remotes(
+    project_name: str, bench_paths: list[str]
+) -> dict[str, list[git_remotes.AppRemote]]:
+    """``bench path -> its app remotes`` (credentials masked) for the human renderer,
+    which reads cache-shaped dicts; a bench whose read failed is absent."""
+    try:
+        container = core_docker.get_frappe_container(project_name)
+        read = {path: git_remotes.read_remotes(container, path) for path in bench_paths}
+    except (CwcliError, DockerException, requests.RequestException):
+        return {}
+    return {path: remotes for path, remotes in read.items() if remotes is not None}
 
 
 def inspect(
@@ -1009,6 +1032,9 @@ def inspect(
                 f"{project_name} --update' on the agent surface).",
             )
         )
+
+    for b in benches:
+        warnings.extend(git_remotes.warnings_for(b.git_remotes or [], project_name))
 
     return Result(
         status=raw.status,

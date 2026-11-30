@@ -249,7 +249,9 @@ def test_sed_uid_edit_matches_real_usermod_output():
             "frappe:x:1000:1000::/home/frappe:/bin/sh\n"
             "other:x:1000:1000::/home/other:/bin/sh\n"
         )
-        subprocess.run(sed_cmd.replace("/etc/passwd", str(passwd)), shell=True, check=True)
+        # `-i.bak`: BSD sed (a macOS host) reads a bare `-i`'s next word as the suffix.
+        host_cmd = sed_cmd.replace("sed -i ", "sed -i.bak ", 1).replace("/etc/passwd", str(passwd))
+        subprocess.run(host_cmd, shell=True, check=True)
 
         lines = passwd.read_text().splitlines()
         assert lines[0] == "root:x:0:0:root:/root:/bin/bash"
