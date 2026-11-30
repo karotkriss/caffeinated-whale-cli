@@ -306,6 +306,32 @@ def test_stream_is_closed_when_an_exception_escapes_mid_render(install):
     assert container.client.api.stream.closed is True
 
 
+def test_the_http_response_is_closed_even_when_stream_close_raises(install):
+    """docker-py's CancellableStream.close shuts only the socket (raising ENOTCONN
+    once the daemon hung up) and leaves the HTTP response open in a reference
+    cycle; its finalizer at interpreter exit printed "ValueError: I/O operation on
+    closed file" right after init's success banner. The response must be closed
+    deterministically, before the socket shutdown that can raise."""
+    closed = []
+
+    class Response:
+        def close(self):
+            closed.append("response")
+
+    class CancellableStream(FakeStream):
+        def close(self):
+            closed.append("stream")
+            raise OSError(57, "Socket is not connected")
+
+    api = FakeApi()
+    api.stream = CancellableStream(out(b"x"))
+    api.stream._response = Response()
+    container = install(api)
+
+    assert list(es.exec_stream(container, "true"))[-1] == es.ExecDone(exit_code=0)
+    assert closed == ["response", "stream"]
+
+
 def test_a_stream_without_close_is_tolerated(install):
     """Closing must never mask the real outcome."""
     api = FakeApi(frames=out(b"x"))

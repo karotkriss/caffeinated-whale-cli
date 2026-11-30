@@ -66,6 +66,17 @@ def test_noninteractive_init_did_not_print_generated_password(session_instance):
     assert "Administrator password (generated):" not in combined
 
 
+def test_init_output_ends_with_the_banner_and_no_traceback(session_instance):
+    """Nothing prints after init's success banner: an unclosed exec-stream HTTP
+    response was finalized at interpreter exit and printed "Exception ignored while
+    finalizing file <urllib3.response.HTTPResponse ...> ... ValueError" after it."""
+    inst = session_instance
+    for name, text in (("stdout", inst.init_stdout), ("stderr", inst.init_stderr)):
+        assert "Traceback" not in text and "Exception ignored" not in text, f"{name}:\n{text}"
+    last = harness.strip_ansi(inst.init_stdout).rstrip().splitlines()[-1]
+    assert f"cwcli restart {inst.name}" in last, inst.init_stdout
+
+
 # --- auto-start dev services (fm/cwcli-init-autostart) --------------------- #
 def test_default_start_leaves_dev_services_running(session_instance):
     """Default `cwcli init` (the session fixture passes neither --start nor

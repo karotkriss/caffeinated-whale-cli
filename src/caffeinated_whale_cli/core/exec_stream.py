@@ -103,10 +103,19 @@ def _close_stream(stream) -> None:
     close = getattr(stream, "close", None)
     if close is None:  # a test fake, or an already-materialized iterable
         return
-    try:
-        close()
-    except Exception:  # noqa: BLE001 - a failed close must not replace the real result
-        pass
+    # docker-py's CancellableStream.close only shuts the socket (and raises ENOTCONN
+    # once the daemon has hung up), leaving the HTTP response open in a reference
+    # cycle; garbage collection at exit then finalized it out of order and printed
+    # "ValueError: I/O operation on closed file" after init's success banner. So the
+    # response itself is closed first, which releases the socket with it.
+    response = getattr(stream, "_response", None)
+    for release in (getattr(response, "close", None), close):
+        if release is None:
+            continue
+        try:
+            release()
+        except Exception:  # noqa: BLE001 - a failed close must not replace the real result
+            pass
 
 
 def _poll_exit_code(api, exec_id: str) -> int:
