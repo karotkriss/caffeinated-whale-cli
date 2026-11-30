@@ -67,8 +67,8 @@ class AppRemote:
     name: str
     url: str
     inline_credentials: bool  # the URL itself carries a user/token
-    reachable: bool | None = None  # None: not checked (or the check could not run)
-    error: str | None = None  # why it was not reachable, credentials masked
+    reachable: bool | None = None  # None: not checked, the check could not run, or timed out
+    error: str | None = None  # why it was not reachable or not checked, credentials masked
 
 
 def fetch_rank(remote: str) -> tuple[int, str]:
@@ -99,13 +99,13 @@ _TOKEN_USER_PREFIXES = (
 
 
 def _looks_like_token(user: str) -> bool:
-    """A lone user part that is a token: a known token prefix, or a long string of
-    mixed letters and digits no one picks as a username."""
+    """A lone user part that is a token: a known token prefix, or 32+ characters of
+    mixed letters and digits with no ``.``, longer than usernames run."""
     if user.lower().startswith(_TOKEN_USER_PREFIXES):
         return True
     return (
-        len(user) >= 20
-        and re.fullmatch(r"[A-Za-z0-9_.~-]+", user) is not None
+        len(user) >= 32
+        and re.fullmatch(r"[A-Za-z0-9_-]+", user) is not None
         and any(c.isdigit() for c in user)
         and any(c.isalpha() for c in user)
     )
@@ -214,7 +214,7 @@ def check_reachable(
         return remotes
     if exit_code not in (0, None):
         return remotes
-    answers: dict[tuple[str, str], tuple[bool, str | None]] = {}
+    answers: dict[tuple[str, str], tuple[bool | None, str | None]] = {}
     for line in _decode(output).splitlines():
         app, name, code, err = (line.split("\t", 3) + ["", "", ""])[:4]
         if not code.strip().isdigit():
@@ -223,7 +223,7 @@ def check_reachable(
         if rc == 0:
             answers[(app, name)] = (True, None)
         elif rc in (124, 137):
-            answers[(app, name)] = (False, f"no answer within {timeout}s")
+            answers[(app, name)] = (None, f"no answer within {timeout}s")
         else:
             answers[(app, name)] = (False, _git_cause(err) or f"git ls-remote exited {rc}")
     return [

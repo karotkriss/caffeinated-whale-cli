@@ -1,7 +1,6 @@
 """App git remotes: shown with credentials masked, inline credentials and unreachable
 remotes flagged, and no credential ever in a DTO, a warning or an argv."""
 
-import dataclasses
 import subprocess
 
 import pytest
@@ -61,7 +60,16 @@ def test_user_and_password_is_flagged():
     )
 
 
-@pytest.mark.parametrize("user", ["alice", "christopher-mckay", "jdoe2"])
+@pytest.mark.parametrize(
+    "user",
+    [
+        "alice",
+        "christopher-mckay",
+        "jdoe2",
+        "john.smith.developer1",
+        "christopher-mckay-1990",
+    ],
+)
 def test_a_plain_username_is_masked_but_not_flagged(user):
     # Bitbucket's own HTTPS clone URL is https://<user>@bitbucket.org/...; git still
     # asks the credential helper for the password, so nothing expires in the URL.
@@ -148,14 +156,20 @@ def test_a_check_that_cannot_run_leaves_every_remote_unchecked():
     assert rows[0].reachable is None
 
 
-def test_a_timeout_is_reported_as_unreachable():
+@pytest.mark.parametrize("code", [b"124", b"137"])
+def test_a_timeout_is_unchecked_not_unreachable(code):
+    # GNU timeout exits 124 (or 137 after its -k KILL): no answer, which a slow but
+    # healthy remote queued behind the credential bridge also gives. It must not be
+    # reported as a remote a fetch will fail on.
     class Slow:
         def exec_run(self, cmd, workdir):
-            return 0, b"app\tupstream\t124\t\n"
+            return 0, b"app\tupstream\t" + code + b"\t\n"
 
     rows = git_remotes.to_remotes([("app", "upstream", "https://github.com/org/app")])
     [row] = git_remotes.check_reachable(Slow(), "/b", rows, timeout=8)
-    assert row == dataclasses.replace(rows[0], reachable=False, error="no answer within 8s")
+    assert row.reachable is None
+    assert row.error == "no answer within 8s"
+    assert git_remotes.warnings_for([row], "proj", "/b") == []
 
 
 def test_the_inline_credential_remedy_names_the_credential_free_url():
