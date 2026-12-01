@@ -1547,6 +1547,36 @@ class TestVersionGating:
         assert any("setuptools<82" in s for s in container.exec_run_calls)
         assert any(w.code == "setuptools.pin_failed" for w in result.warnings)
 
+    def test_v13_installs_with_pip_not_uv(self, monkeypatch, patched):
+        # The image's uv rejects PyPDF2 1.26.0's pre-POSIX tar sdist, so v13's
+        # bench init and ERPNext fetch must run with bench's uv switched off.
+        container = FakeContainer(
+            exec_run_responses={
+                "ls ~/.pyenv/versions": (0, b"3.9.19"),
+                "ls ~/.nvm/versions/node/": (0, b"v14.21.3"),
+                "npm install -g yarn": (0, b""),
+            },
+        )
+        use_container(monkeypatch, container)
+        core_init.init_bench(
+            PROJECT,
+            **bench_kwargs(
+                frappe_ref="version-13", install_erpnext=True, erpnext_branch="version-13"
+            ),
+        )
+        commands = [c["command"] for c in container.client.api.exec_calls]
+        bench_init = next(c for c in commands if "bench init" in c)
+        assert "BENCH_DISABLE_UV=1 PYENV_VERSION=3.9.19 bench init" in bench_init
+        get_app = next(c for c in commands if "get-app" in c)
+        assert "BENCH_DISABLE_UV=1 bench get-app" in get_app
+
+    def test_v14_keeps_uv(self, monkeypatch, patched):
+        container = self._v14_container()
+        use_container(monkeypatch, container)
+        core_init.init_bench(PROJECT, **bench_kwargs(frappe_ref="version-14"))
+        commands = [c["command"] for c in container.client.api.exec_calls]
+        assert not any("BENCH_DISABLE_UV" in c for c in commands)
+
 
 class TestAxiInitVerbIsRegistered:
     """The ``axi init`` verb SHIPPED (``add-axi-init-verb``, captain-approved

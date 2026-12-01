@@ -266,7 +266,7 @@ Version gating keys on the major version parsed from the ref, so a semantic-vers
 (`version-14`) is.
 
 Missing Python or Node.js versions are automatically installed inside the container.
-`version-13` also pins `setuptools<82` in the bench virtualenv after init.
+`version-13` also pins `setuptools<82` in the bench virtualenv after init, and installs Python packages with pip instead of bench's default uv (`BENCH_DISABLE_UV=1`), because the image's uv rejects the old tar sdists that version-13 pins, such as PyPDF2 1.26.0.
 
 Site creation picks the MariaDB flag per major version: `14` and older use `--no-mariadb-socket`,
 while `15` and newer use `--mariadb-user-host-login-scope=%` (a flag that only exists in bench/Frappe 15+).

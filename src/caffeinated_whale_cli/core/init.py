@@ -1411,11 +1411,14 @@ def init_bench(
     )
 
     frappe_major = _frappe_major_version(frappe_ref)
+    # bench installs with uv by default, and the image's uv rejects the pre-POSIX
+    # tar sdists v13 pins (PyPDF2 1.26.0: "Invalid tar file"); pip still reads them.
+    uv_off = "BENCH_DISABLE_UV=1 " if frappe_major is not None and frappe_major <= 13 else ""
 
     bench_created = False
     if not bench_exists:
         # Version gating: Python and Node.js requirements per Frappe major.
-        env_prefix = ""
+        env_prefix = uv_off
         nvm_prefix = ""
 
         python_prefix = _BRANCH_PYTHON.get(frappe_major) if frappe_major is not None else None
@@ -1441,7 +1444,7 @@ def init_bench(
                 py_version = _install_pyenv_python(frappe_container, python_prefix, emit, warnings)
                 emit(InitStepEnd(phase="python_install"))
             if py_version:
-                env_prefix = f"PYENV_VERSION={py_version} "
+                env_prefix += f"PYENV_VERSION={py_version} "
                 emit(InitTrace(text=f"Using PYENV_VERSION={py_version} for {frappe_ref}"))
 
         node_major = _BRANCH_NODE.get(frappe_major) if frappe_major is not None else None
@@ -1672,7 +1675,8 @@ def init_bench(
             frappe_container,
             _build_cd_command(
                 bench_full_path,
-                f"bench get-app --branch {shlex.quote(erpnext_branch)} " "--resolve-deps erpnext",
+                f"{uv_off}bench get-app --branch {shlex.quote(erpnext_branch)} "
+                "--resolve-deps erpnext",
             ),
             phase="erpnext_get",
             emit=emit,
