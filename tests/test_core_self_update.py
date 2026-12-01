@@ -329,6 +329,24 @@ class TestRestart:
         assert not daemon_identity.pid_alive(svc.pid)
         assert started[0][-3:] == ["config", "auto-inspect", "start"]
 
+    def test_a_new_daemon_started_in_the_same_second_counts_as_restarted(
+        self, daemons, monkeypatch
+    ):
+        # macOS start times are whole seconds, so old and new can share one.
+        monkeypatch.setattr(daemon_identity, "process_start_time", lambda pid: "same second")
+        run, spawn = daemons
+        spawn(run / "auto-inspect.pid")
+        (svc,) = su.running_services()
+
+        def fake_start(argv, **kw):
+            spawn(run / "auto-inspect.pid")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        monkeypatch.setattr(su.subprocess, "run", fake_start)
+        (result,) = su.restart([svc], "1.1.0")
+        assert result.ok, result.detail
+        assert result.pid != svc.pid
+
     def test_a_web_ui_that_answers_with_the_old_version_is_reported(self, daemons, monkeypatch):
         run, spawn = daemons
         spawn(run / "ui.pid")

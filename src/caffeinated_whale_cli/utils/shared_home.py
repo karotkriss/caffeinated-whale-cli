@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -184,7 +185,12 @@ def apply_group(path: Path | str) -> None:
     if group_id is None:
         return
     with contextlib.suppress(OSError):
+        before = os.stat(path).st_mode
         os.chown(path, -1, group_id)
+        # macOS clears a directory's setgid bit on a non-root chown (Linux keeps it),
+        # which would undo the 2770 the caller just set, so put the mode back.
+        if stat.S_ISDIR(before) and os.stat(path).st_mode != before:
+            os.chmod(path, stat.S_IMODE(before))
 
 
 def ensure_private_dir(path: Path) -> None:
