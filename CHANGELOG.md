@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.10.0] - 2026-12-01
+
+### Added
+
+- **The web UI's job page copies the whole log** - a Copy log button copies every event of the job as plain text, including the earlier events the page does not load and the output a running job has written so far.
+- **`restore --send` takes `--latest` or `--backup-file`** - a send can now be scripted or run without a TTY; without a selector a TTY still gets the backup menu and a non-TTY refuses, naming both flags.
+- **`init --skip-assets`** - `init` and `axi init` can skip the JS/CSS asset build for a bench that never serves a UI, which keeps a test bench's init within small-host memory limits; `cwcli run <project> build` builds the assets later.
+- **App git remotes are shown** - `apps list`, `inspect`, their `axi` verbs and the web UI's bench Apps tab list each app's remotes with any inline credential masked, and flag a URL that carries a credential; `apps list` can also check that each remote is reachable.
+- **`apps update --no-backup`** - skips the safety backup a core-app update takes, on `apps update`, the deprecated `update`, `axi apps update`, and as a No backup checkbox in the web UI form.
+
+### Fixed
+
+- **A core-app update runs its preflight before the safety backup** - a blocker is now reported in seconds with no backup taken, instead of after every site was backed up.
+- **`scale` keeps each bench's Python and Node** - recreating the frappe container no longer wipes the pyenv and nvm runtimes a v13/v14 bench was created with, so nothing is recompiled or downloaded.
+- **Version-13 benches install again** - `init` installs a v13 bench with pip, because uv rejects PyPDF2 1.26.0's old sdist and `bench init` failed.
+- **`init` ends on its success banner** - the urllib3 "I/O operation on closed file" traceback after the banner is gone.
+- **`open` names the Dev Containers extension** - a missing extension now reads "Cannot open without the Dev Containers extension."
+- **Shared mode keeps directory setgid on macOS** - shared-home directories no longer lose their setgid bit after the group is applied, and a daemon restarted by `self-update` within the same second is no longer reported as not running.
+
 ## [3.9.0] - 2026-11-26
 
 ### Added
