@@ -114,14 +114,21 @@ if not os.environ.get("CWCLI_HOME"):
 # any single test runs too long, and names the offenders, so that class of
 # regression can never land silently. Enforced only on the unit tier (see
 # ``pytest_collection_finish``); tune or disable via env.
+#
+# A test marked ``slow_budget`` starts a fresh Python interpreter (or parses the
+# whole package source), which a loaded host can slow past 10s with no deadline
+# involved, so it gets the larger ``CWCLI_TEST_SLOW_BUDGET_FAIL_S`` budget (default
+# 30s). It is still guarded, never exempt.
 _RSS_CEILING_MB = float(os.environ.get("CWCLI_TEST_RSS_CEILING_MB", "1024"))
 _SLOW_FAIL_S = float(os.environ.get("CWCLI_TEST_SLOW_FAIL_S", "10"))
+_SLOW_BUDGET_FAIL_S = float(os.environ.get("CWCLI_TEST_SLOW_BUDGET_FAIL_S", "30"))
 _SLOW_WARN_S = float(os.environ.get("CWCLI_TEST_SLOW_WARN_S", "5"))
 _GUARD_ENABLED = os.environ.get("CWCLI_TEST_GUARD", "1") != "0"
 
 _enforce_guard = False  # set True for the unit tier in pytest_collection_finish
 _peak_rss_mb = 0.0
 _test_cost: dict[str, tuple[float, float]] = {}  # nodeid -> (wall seconds, rss delta MB)
+_budget_s: dict[str, float] = {}  # nodeid -> its slow-test fail budget
 _guard_failures: list[str] = []
 _guard_evaluated = False
 
@@ -159,9 +166,10 @@ def _evaluate_guard() -> None:
             f"ceiling (override with CWCLI_TEST_RSS_CEILING_MB)"
         )
     for nodeid, (wall, _delta) in _test_cost.items():
-        if wall >= _SLOW_FAIL_S:
+        budget = _budget_s[nodeid]
+        if wall >= budget:
             _guard_failures.append(
-                f"unit test ran {wall:.1f}s (> {_SLOW_FAIL_S:.0f}s; a unit test must control "
+                f"unit test ran {wall:.1f}s (> {budget:.0f}s; a unit test must control "
                 f"time, not wait a real deadline): {nodeid}"
             )
     touch = _real_home_touch_failure()
@@ -302,6 +310,9 @@ def pytest_runtest_protocol(item, nextitem):
     global _peak_rss_mb
     _peak_rss_mb = max(_peak_rss_mb, after)
     _test_cost[item.nodeid] = (wall, max(0.0, after - before))
+    _budget_s[item.nodeid] = (
+        _SLOW_BUDGET_FAIL_S if item.get_closest_marker("slow_budget") else _SLOW_FAIL_S
+    )
 
 
 def pytest_report_teststatus(report, config):

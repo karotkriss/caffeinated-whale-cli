@@ -189,6 +189,7 @@ class TestCorePurity:
                 offenders[module.name] = banned
         assert not offenders, f"core modules import UI packages: {offenders}"
 
+    @pytest.mark.slow_budget
     def test_no_core_module_reaches_ui_transitively(self):
         """No load-time import path from a core module may reach a banned UI root.
 

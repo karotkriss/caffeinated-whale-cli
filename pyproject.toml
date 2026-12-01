@@ -133,6 +133,7 @@ markers = [
     "e2e_p2p: real-Docker P2P (sendme loopback) end-to-end tests (real bytes over sendme, no mock). These ALSO carry the `e2e` marker so they ride the existing per-version matrix, each version-gated: the generic send->receive transport proof runs once on the v16 leg, and the v14-only `--receive` bare-filename reproduction runs on the v14 leg. A targeted `-m e2e_p2p` run selects them alone; no separate CI job is needed. See tests/e2e/test_restore_p2p_e2e.py.",
     "e2e_pkg: real-Docker full-lifecycle test driven against a runtime-deps-only `uv tool install .` binary via CWCLI_BIN (the packaging-realism leg). Deliberately OFF the `-m e2e` matrix so it does not double the init cost there; selected only by the dedicated e2e.yml runtime-only job.",
     "packaging: builds the real sdist and wheel and asserts what ships (needs the web UI built first: `cd webui && npm ci && npm run build`). Off the default and `-m unit` selections so a fresh clone without Node still runs the unit tier; CI's Pytest job builds the UI and runs `-m packaging`.",
+    "slow_budget: a unit test that starts a fresh Python interpreter (or parses the whole package source); the unit slow-test guard gives it CWCLI_TEST_SLOW_BUDGET_FAIL_S (default 30s) instead of the 10s CWCLI_TEST_SLOW_FAIL_S. It still runs in the unit tier.",
     "standalone: an `e2e` test that never touches the shared `session_instance`; it either builds its own uniquely named, port-disjoint instance or needs no instance at all.",
 ]
 

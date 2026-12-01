@@ -246,6 +246,7 @@ def _run_shim(shim_path, env=None, action="get", stdin=b"protocol=https\nhost=gi
     )
 
 
+@pytest.mark.slow_budget
 @unix_only
 def test_generated_unix_shim_exits_0_silently_against_a_dead_socket(tmp_path):
     """A dead/absent daemon socket -> the shim exits 0 with empty stdout AND empty
@@ -262,6 +263,7 @@ def test_generated_unix_shim_exits_0_silently_against_a_dead_socket(tmp_path):
     assert out.stderr == b""
 
 
+@pytest.mark.slow_budget
 @unix_only
 def test_generated_unix_shim_exits_0_against_a_refused_socket(tmp_path):
     """A socket file that exists but has nothing accepting (ECONNREFUSED) is also
@@ -282,6 +284,7 @@ def test_generated_unix_shim_exits_0_against_a_refused_socket(tmp_path):
     assert out.stderr == b""
 
 
+@pytest.mark.slow_budget
 def test_generated_shim_non_get_action_exits_0(tmp_path):
     """store/erase are no-ops: nothing is ever persisted in the container."""
     shim = tmp_path / "shim.py"
@@ -815,6 +818,7 @@ class TestSharedModeForkGuard:
         assert forked == []
 
 
+@pytest.mark.slow_budget
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX flock")
 def test_daemon_outlives_the_command_without_holding_its_descriptors(tmp_path):
     """`cwcli axi start` launches this daemon; a flock-wrapped start must leave the

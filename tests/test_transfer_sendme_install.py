@@ -298,6 +298,7 @@ def test_a_binary_that_does_not_match_is_not_installed(pinned, tmp_path, monkeyp
     assert list((tmp_path / "bin").iterdir()) == []
 
 
+@pytest.mark.slow_budget
 @pytest.mark.skipif(sys.platform != "linux", reason="ETXTBSY is Linux behavior")
 def test_an_install_replaces_a_sendme_another_job_is_running(pinned, tmp_path):
     """Two web UI jobs installing on first use: writing over a running binary fails

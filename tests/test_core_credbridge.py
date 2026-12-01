@@ -441,6 +441,7 @@ def test_tcp_bridge_binds_loopback_only(tmp_path, monkeypatch):
         assert not list(tmp_path.glob(".git-cred-*.sock"))
 
 
+@pytest.mark.slow_budget
 def test_tcp_bridge_runs_the_generated_shim(tmp_path, monkeypatch):
     """Force the TCP transport and drive the REAL generated shim as the container's
     git would - redirected from host.docker.internal to 127.0.0.1 so it reaches the
@@ -565,6 +566,7 @@ def _run_shim(shim_path, env=None):
     )
 
 
+@pytest.mark.slow_budget
 @unix_only
 def test_per_invocation_unix_shim_guides_raw_git_on_a_dead_socket(tmp_path):
     """A raw `git` reaching a leftover per-invocation helper line (outside a live
@@ -585,6 +587,7 @@ def test_per_invocation_unix_shim_guides_raw_git_on_a_dead_socket(tmp_path):
     assert "cred-bridge enable" in stderr
 
 
+@pytest.mark.slow_budget
 def test_per_invocation_tcp_shim_guides_raw_git_on_a_dead_port(tmp_path):
     """Same guidance on the Docker Desktop (TCP) transport: a dead loopback port
     exits 0 empty with the one-line hint on stderr."""

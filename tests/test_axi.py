@@ -1109,6 +1109,7 @@ class TestWebUiRegistry:
             names |= {c.name for c in group.typer_instance.registered_commands}
         assert not names & {"serve", "ui", "webui"}
 
+    @pytest.mark.slow_budget
     def test_the_daemon_launches_via_the_internal_module_entry(self):
         """A developer starts the daemon with a non-loopback ``--host`` by running
         the serve MODULE as a script - ``<python> -m caffeinated_whale_cli.commands.serve``
@@ -1139,6 +1140,7 @@ class TestPythonModuleEntryPoint:
     ``test_the_daemon_launches_via_the_internal_module_entry``
     above - ``--help`` so it parses argv and exits 0 without touching Docker."""
 
+    @pytest.mark.slow_budget
     def test_module_entry_runs_the_same_cli(self):
         result = subprocess.run(
             [sys.executable, "-m", "caffeinated_whale_cli", "--help"],

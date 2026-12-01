@@ -41,10 +41,12 @@ def _dead_pid() -> int:
 # ----------------------------------------------------------------- liveness probe
 
 
+@pytest.mark.slow_budget
 def test_pid_alive_true_for_a_live_process(live_process):
     assert daemon_identity.pid_alive(live_process.pid) is True
 
 
+@pytest.mark.slow_budget
 def test_pid_alive_false_for_a_dead_process():
     assert daemon_identity.pid_alive(_dead_pid()) is False
 
@@ -62,6 +64,7 @@ def test_pid_alive_true_for_another_users_process(monkeypatch):
     assert daemon_identity.pid_alive(4242) is True
 
 
+@pytest.mark.slow_budget
 def test_pid_alive_leaves_the_process_running(live_process):
     assert daemon_identity.pid_alive(live_process.pid) is True
     with pytest.raises(subprocess.TimeoutExpired):
@@ -121,6 +124,7 @@ def test_get_pid(pid_file):
 # ------------------------------------------------------------------- is_running
 
 
+@pytest.mark.slow_budget
 def test_is_running_true_for_a_live_daemon_and_leaves_it_running(pid_file, live_process):
     pid_file.write_text(str(live_process.pid))
     assert daemon_identity.is_running(pid_file) is True
@@ -128,12 +132,14 @@ def test_is_running_true_for_a_live_daemon_and_leaves_it_running(pid_file, live_
         live_process.wait(timeout=1)
 
 
+@pytest.mark.slow_budget
 def test_is_running_false_and_clears_a_stale_pid_file(pid_file):
     pid_file.write_text(str(_dead_pid()))
     assert daemon_identity.is_running(pid_file) is False
     assert not pid_file.exists()
 
 
+@pytest.mark.slow_budget
 def test_is_running_false_for_a_recycled_pid_and_clears_it(pid_file, live_process, monkeypatch):
     pid_file.write_text(f"{live_process.pid}\nrecorded-identity")
     monkeypatch.setattr(daemon_identity, "process_start_time", lambda pid: "different-now")
@@ -189,6 +195,7 @@ def test_is_running_false_when_no_pid_file(pid_file):
     assert daemon_identity.is_running(pid_file) is False
 
 
+@pytest.mark.slow_budget
 def test_two_daemons_use_independent_pid_files(tmp_path):
     a = tmp_path / "a.pid"
     b = tmp_path / "b.pid"

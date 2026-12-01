@@ -60,11 +60,13 @@ def _run_child_and_signal(tmp_path, signum):
     return marker
 
 
+@pytest.mark.slow_budget
 def test_sigterm_runs_the_cleanup_like_ctrl_c(tmp_path):
     marker = _run_child_and_signal(tmp_path, signal.SIGTERM)
     assert marker.exists() and marker.read_text() == "CLEANED"
 
 
+@pytest.mark.slow_budget
 @pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="SIGHUP is POSIX-only")
 def test_sighup_runs_the_cleanup_like_ctrl_c(tmp_path):
     marker = _run_child_and_signal(tmp_path, signal.SIGHUP)

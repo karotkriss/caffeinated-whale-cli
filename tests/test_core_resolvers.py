@@ -389,6 +389,7 @@ class TestResolveWebPorts:
         ) == {B1: (8000, 9000)}
 
 
+@pytest.mark.slow_budget
 @pytest.mark.skipif(not os.path.exists("/proc/net/tcp"), reason="needs Linux /proc")
 class TestForeignListenerScript:
     """The real /proc check behind a bare web line's implicit 8000, run on this host.

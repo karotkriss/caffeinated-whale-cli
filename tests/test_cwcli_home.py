@@ -87,6 +87,7 @@ class TestCwcliHomeHelper:
         assert config_utils.cwcli_home() == target
 
 
+@pytest.mark.slow_budget
 class TestCwcliHomeRelocation:
     """The import-time module constants, resolved in a real subprocess."""
 

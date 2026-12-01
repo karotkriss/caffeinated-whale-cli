@@ -474,6 +474,7 @@ class TestErrorTranslation:
         assert excinfo.value.exit_code == 1
         assert any("may be out of space" in line for line in container.printed)
 
+    @pytest.mark.slow_budget
     def test_verbose_receive_preserves_tty_progress_and_captures_stderr(
         self, tmp_path, monkeypatch
     ):
