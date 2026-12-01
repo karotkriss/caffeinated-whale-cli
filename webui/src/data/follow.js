@@ -39,3 +39,25 @@ export function feed(term, text) {
 export function openLine(term) {
   return shown(term.open)
 }
+
+// The whole event log as plain text for Copy log: one line per event, and each
+// output block as the terminal shows it (escapes stripped, \r repaints resolved).
+export function logText(events, title = (event) => event.message || event.type, time = (at) => at || '') {
+  const out = []
+  let block = null
+  const flush = () => {
+    if (block) out.push(...block.lines, ...(block.open ? [openLine(block)] : []))
+    block = null
+  }
+  for (const event of events) {
+    if (!event.type.endsWith('_output')) {
+      flush()
+      out.push([time(event.at), event.phase || event.action || event.type, title(event)].filter(Boolean).join('  '))
+      continue
+    }
+    if (!block) block = { lines: [], open: '' }
+    feed(block, event.data?.text ?? event.message ?? '')
+  }
+  flush()
+  return out.length ? `${out.join('\n')}\n` : ''
+}

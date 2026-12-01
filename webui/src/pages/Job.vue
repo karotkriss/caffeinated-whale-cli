@@ -20,8 +20,9 @@ import { openRestoreWizard } from '../data/restore-wizard'
 import { openNewBench } from '../data/new-bench-dialog'
 import { openNewSite } from '../data/new-site-dialog'
 import { openAction } from '../data/dialog'
-import { TabButtons } from 'frappe-ui'
-import { feed, openLine } from '../data/follow'
+import { TabButtons, toast } from 'frappe-ui'
+import { feed, logText, openLine } from '../data/follow'
+import { apiBase, getJson } from '../data/api'
 
 const route = useRoute()
 const router = useRouter()
@@ -207,6 +208,19 @@ const TAIL = 400
 async function refresh(after = 0, limit = null) {
   loading.value = true
   try { await loadJob(id, after, limit, host) } finally { loading.value = false }
+}
+// Copy log reads the whole record fresh, so it holds every event even when the
+// page shows only the last 400, and everything written so far on a running job.
+const logCopied = ref(false)
+async function copyLog() {
+  try {
+    const full = await getJson(`${apiBase(host)}/jobs/${encodeURIComponent(id)}?after=0`)
+    await navigator.clipboard.writeText(logText(full.events || [], eventTitle, time))
+    logCopied.value = true
+    setTimeout(() => (logCopied.value = false), 1500)
+  } catch (e) {
+    toast.error('Copy failed', { id: 'copy-log', description: e?.message || 'The clipboard is not available.' })
+  }
 }
 async function loadAll() {
   seen = 0
@@ -447,6 +461,8 @@ async function continueChoice(value) {
           <h2 class="text-lg-semibold text-ink-gray-9">{{ view === 'steps' ? 'Steps' : 'Event log' }}</h2>
           <div class="flex items-center gap-2">
             <TabButtons v-model="view" :options="[{ label: 'Steps', value: 'steps' }, { label: 'Raw log', value: 'raw' }]" />
+            <Button size="sm" variant="ghost" :icon-left="logCopied ? 'lucide-check' : 'lucide-copy'" :label="logCopied ? 'Copied' : 'Copy log'" aria-label="Copy the full job log" @click="copyLog" />
+            <span class="sr-only" aria-live="polite">{{ logCopied ? 'Log copied' : '' }}</span>
             <Button size="sm" variant="ghost" icon-left="lucide-refresh-cw" label="Refresh" :loading="loading" @click="refresh(record.events?.at(-1)?.seq || 0)" />
           </div>
         </div>
