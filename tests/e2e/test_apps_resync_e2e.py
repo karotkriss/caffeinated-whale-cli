@@ -112,9 +112,11 @@ def _remove_app_source(inst, *, required: bool = True) -> None:
         "frappe.get_single('Installed Applications').update_versions(); "
         "frappe.db.commit(); frappe.destroy()"
     )
+    # `;`, not `&&`: the refresh opens the site, which a half-installed app breaks, and
+    # that must not skip the removal; remove-app's own exit code is what is checked.
     code, out = harness.exec_in_frappe(
         inst.name,
-        f"cd {inst.bench}/sites && ../env/bin/python -c {shlex.quote(refresh)} && "
+        f"cd {inst.bench}/sites && ../env/bin/python -c {shlex.quote(refresh)}; "
         f"cd {inst.bench} && bench remove-app --no-backup {_APP}",
     )
     if required:
@@ -294,12 +296,19 @@ def test_every_app_code_change_resynchronises_the_whole_bench(running_instance):
         restored = True
     finally:
         if not restored:
-            # Best-effort cleanup that never masks the real assertion failure.
-            if _APP in _installed_apps(inst):
-                harness.run_cwcli(
-                    "apps", "uninstall", inst.name, "--app", _APP, "--site", inst.site, "--yes"
-                )
-            _remove_app_source(inst, required=False)
+            # Best-effort cleanup that never masks the real assertion failure; a site
+            # a half-installed app made unreadable counts as installed.
+            try:
+                installed = _APP in _installed_apps(inst)
+            except (AssertionError, IndexError, json.JSONDecodeError):
+                installed = True
+            try:
+                if installed:
+                    harness.run_cwcli(
+                        "apps", "uninstall", inst.name, "--app", _APP, "--site", inst.site, "--yes"
+                    )
+            finally:
+                _remove_app_source(inst, required=False)
         _ensure_serving(inst.name)
 
 
