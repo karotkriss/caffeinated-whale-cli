@@ -886,7 +886,7 @@ def _run_receive(
     # multi-GiB transfer), via the exact same 'site.no_default' error this
     # renders today.
     try:
-        preflight = core_restore.receive_preflight(project_name, site=site, bench_path=bench_path)
+        preflight = core_restore.site_preflight(project_name, site=site, bench_path=bench_path)
     except CwcliError as e:
         _handle_plan_error(project_name, e)
     _render_warnings(preflight.warnings)
@@ -976,8 +976,34 @@ def _run_receive(
 # --------------------------------------------------------------------------- #
 # Send path (scan + copy-out in the core; the sendme subprocess is frontend).
 # --------------------------------------------------------------------------- #
-def _run_send(project_name: str, *, site: str | None, bench_path: str, verbose: bool) -> None:
+def _run_send(
+    project_name: str,
+    *,
+    site: str | None,
+    bench_path: str,
+    verbose: bool,
+    latest: bool = False,
+    backup_file: str | None = None,
+) -> None:
+    has_selector = latest or backup_file is not None
+    if not has_selector and not sys.stdin.isatty():
+        stderr_console.print(
+            "[bold red]Error:[/bold red] non-interactive session and no backup selector; "
+            "pass --latest or --backup-file <name> to pick a backup to send without a menu."
+        )
+        raise typer.Exit(code=1)
+
     frappe_container = _get_frappe_container(project_name)
+
+    if latest:
+        # --latest means the newest backup of the target site, so resolve it the
+        # way the normal and receive paths do (default site, else the sole site).
+        try:
+            preflight = core_restore.site_preflight(project_name, site=site, bench_path=bench_path)
+        except CwcliError as e:
+            _handle_plan_error(project_name, e)
+        _render_warnings(preflight.warnings)
+        site = preflight.data
 
     console.print("[bold cyan]Scanning for backups...[/bold cyan]")
     backups = core_restore.scan_backups_for_all_sites(frappe_container, bench_path)
@@ -986,13 +1012,28 @@ def _run_send(project_name: str, *, site: str | None, bench_path: str, verbose: 
         raise typer.Exit(code=1)
 
     target_backups, other_backups = core_restore.group_and_sort_backups(backups, site or "")
-    options = core_restore._menu_options(target_backups, other_backups)
-    picked = _render_backup_menu(options, site or "", offer_remote=False)
-    if picked is None:
-        return
-    selected = core_restore._match_selected(target_backups, other_backups, picked)
-    if not selected:
-        return
+    if has_selector:
+        warnings: list[Message] = []
+        selected = core_restore.select_backup_set(
+            target_backups, other_backups, latest=latest, backup_file=backup_file, warnings=warnings
+        )
+        _render_warnings(warnings)
+        if selected is None:
+            selector = "--latest" if latest else f"--backup-file {backup_file!r}"
+            scope = f" for site '{site}'" if latest else ""
+            stderr_console.print(
+                f"[bold red]Error:[/bold red] No backup matched {escape(selector)}{escape(scope)}."
+            )
+            raise typer.Exit(code=1)
+        console.print(f"[dim]Backup: {escape(selected['database']['filename'])}[/dim]")
+    else:
+        options = core_restore._menu_options(target_backups, other_backups)
+        picked = _render_backup_menu(options, site or "", offer_remote=False)
+        if picked is None:
+            return
+        selected = core_restore._match_selected(target_backups, other_backups, picked)
+        if not selected:
+            return
 
     files_to_send = [
         selected[k]["full_path"]
@@ -1102,13 +1143,14 @@ def restore(
     latest: bool = typer.Option(
         False,
         "--latest",
-        help="Non-interactively select the most recent backup set for the target site.",
+        help="Non-interactively select the most recent backup set for the target site "
+        "(also picks the backup to send with --send).",
     ),
     backup_file: str | None = typer.Option(
         None,
         "--backup-file",
         help="Non-interactively select the backup set whose database file matches this "
-        "filename (or full container path).",
+        "filename (or full container path); also picks the backup to send with --send.",
     ),
     bench: str = typer.Option(
         None,
@@ -1196,7 +1238,8 @@ def restore(
     Examples:
         cwcli restore my-project --site example.com
         cwcli restore my-project  # Uses default site
-        cwcli restore my-project --send  # Send a backup via sendme
+        cwcli restore my-project --send  # Send a backup via sendme (pick from a menu)
+        cwcli restore my-project --site example.com --send --latest  # Send without a menu
         cwcli restore my-project --receive  # Receive and restore from sendme
     """
     if send and receive:
@@ -1210,10 +1253,10 @@ def restore(
             "choose one non-interactive selector."
         )
         raise typer.Exit(code=1)
-    if (latest or backup_file is not None) and (send or receive):
+    if (latest or backup_file is not None) and receive:
         stderr_console.print(
-            "[bold red]Error:[/bold red] --latest/--backup-file only apply to the normal "
-            "restore path, not --send or --receive."
+            "[bold red]Error:[/bold red] --latest/--backup-file pick a local backup, so they "
+            "do not apply to --receive (the ticket names the backup)."
         )
         raise typer.Exit(code=1)
     if ticket is not None and not receive:
@@ -1249,7 +1292,14 @@ def restore(
             verbose=verbose,
         )
     if send:
-        return _run_send(project_name, site=site, bench_path=resolved_bench, verbose=verbose)
+        return _run_send(
+            project_name,
+            site=site,
+            bench_path=resolved_bench,
+            verbose=verbose,
+            latest=latest,
+            backup_file=backup_file,
+        )
 
     return _run_normal(
         project_name,

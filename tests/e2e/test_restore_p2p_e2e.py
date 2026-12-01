@@ -32,6 +32,7 @@ sweep backstop) comes from ``conftest.py``'s session fixtures.
 from __future__ import annotations
 
 import os
+import time
 
 import pytest
 
@@ -140,7 +141,54 @@ def _spawn_sender_and_get_ticket(inst, timeout: int = 600):
     return child, ticket
 
 
-def _run_p2p_loopback(inst):
+def _spawn_noninteractive_sender_and_get_ticket(inst, timeout: int = 600):
+    """Spawn `restore <name> --send --site <site> --latest` with NO TTY (stdin
+    closed, stdout a pipe) and return (proc, ticket): the scripted send path, which
+    must pick the backup from the flag and never reach the menu.
+
+    A wide COLUMNS keeps rich from folding the long ticket across lines on a pipe.
+    """
+    import queue
+    import subprocess
+    import threading
+
+    proc = subprocess.Popen(
+        [harness.CWCLI, "restore", inst.name, "--send", "--site", inst.site, "--latest"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env={**os.environ, "COLUMNS": "4000"},
+    )
+    lines: queue.Queue = queue.Queue()
+
+    def _pump() -> None:
+        for line in proc.stdout:
+            lines.put(line)
+
+    threading.Thread(target=_pump, daemon=True).start()
+
+    seen: list[str] = []
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            line = harness.strip_ansi(lines.get(timeout=1))
+        except queue.Empty:
+            if proc.poll() is not None:
+                pytest.fail(f"non-TTY sender exited {proc.returncode}:\n" + "".join(seen))
+            if time.monotonic() > deadline:
+                proc.kill()
+                pytest.fail("no sendme ticket from the non-TTY sender:\n" + "".join(seen))
+            continue
+        seen.append(line)
+        assert "Select a backup" not in line, "a selector must never reach the menu"
+        if "sendme ticket:" in line:
+            ticket = line.split("sendme ticket:", 1)[1].strip()
+            assert ticket, f"empty sendme ticket parsed from: {line!r}"
+            return proc, ticket
+
+
+def _run_p2p_loopback(inst, *, interactive_sender: bool = True):
     """Seed ORIGINAL, back up, mutate to MUTATED, then send->receive over sendme and
     assert the marker is ORIGINAL again (the sent backup's bytes genuinely arrived)."""
     _seed_marker(inst, "ORIGINAL")
@@ -149,7 +197,10 @@ def _run_p2p_loopback(inst):
     _mutate_marker(inst, "MUTATED")
     assert "MUTATED" in _read_marker(inst)  # live DB really diverged before receive
 
-    child, ticket = _spawn_sender_and_get_ticket(inst)
+    if interactive_sender:
+        child, ticket = _spawn_sender_and_get_ticket(inst)
+    else:
+        proc, ticket = _spawn_noninteractive_sender_and_get_ticket(inst)
     try:
         # The t5 non-interactive receive path: --ticket + --yes + --mariadb password.
         r = harness.run_cwcli(
@@ -167,8 +218,15 @@ def _run_p2p_loopback(inst):
         )
     finally:
         # Stop the sender (sendme send serves until interrupted).
-        child.sendcontrol("c")
-        child.close(force=True)
+        if interactive_sender:
+            child.sendcontrol("c")
+            child.close(force=True)
+        else:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except Exception:
+                proc.kill()
 
     assert r.returncode == 0, f"receive failed: {r.stdout}\n{r.stderr}"
     assert "Successfully restored" in r.stdout
@@ -191,6 +249,13 @@ def test_sendme_send_receive_loopback_is_genuine(p2p_instance):
     to a non-interactive `--receive --ticket`, and the data arrives. This is the
     ``e2e_p2p`` marker's real test - it FAILS if the sendme transport breaks."""
     _run_p2p_loopback(p2p_instance)
+
+
+@v16_only
+def test_noninteractive_send_latest_loopback_is_genuine(p2p_instance):
+    """The scripted send: `--send --latest` with no TTY picks the newest backup of
+    the site from the flag (no menu), serves it, and a receive restores it."""
+    _run_p2p_loopback(p2p_instance, interactive_sender=False)
 
 
 # --------------------------------------------------------------------------- #

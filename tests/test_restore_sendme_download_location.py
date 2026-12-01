@@ -144,6 +144,7 @@ class TestDownloadRoot:
             lambda backups, site: ([], []),
         )
         monkeypatch.setattr(restore_mod.core_restore, "_menu_options", lambda *args: ["backup"])
+        monkeypatch.setattr(restore_mod.sys.stdin, "isatty", lambda: True)
         monkeypatch.setattr(
             restore_mod, "_render_backup_menu", lambda options, site, offer_remote: "backup"
         )
@@ -157,7 +158,9 @@ class TestDownloadRoot:
             "copy_backup_files_out",
             lambda container, files, destination: None,
         )
-        monkeypatch.setattr(restore_mod, "sendme_command", lambda **_k: contextlib.nullcontext("sendme"))
+        monkeypatch.setattr(
+            restore_mod, "sendme_command", lambda **_k: contextlib.nullcontext("sendme")
+        )
         monkeypatch.setattr(restore_mod, "copy_to_clipboard", lambda ticket: True)
         monkeypatch.setattr(subprocess, "Popen", fake_popen)
 
@@ -321,6 +324,8 @@ def _setup_send_mocks(monkeypatch, *, copy_backup_files_out, popen):
         lambda backups, site: ([], []),
     )
     monkeypatch.setattr(restore_mod.core_restore, "_menu_options", lambda *args: ["backup"])
+    # A menu pick models an interactive run; a non-TTY without a selector refuses.
+    monkeypatch.setattr(restore_mod.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(
         restore_mod, "_render_backup_menu", lambda options, site, offer_remote: "backup"
     )
@@ -388,7 +393,9 @@ class TestSendPreflightFreeSpace:
             copy_backup_files_out=lambda *a, **k: copy_calls.append(a),
             popen=lambda *a, **k: FakeProcess(),
         )
-        monkeypatch.setattr(restore_mod, "sendme_command", lambda **_k: contextlib.nullcontext("sendme"))
+        monkeypatch.setattr(
+            restore_mod, "sendme_command", lambda **_k: contextlib.nullcontext("sendme")
+        )
         monkeypatch.setattr(restore_mod, "copy_to_clipboard", lambda ticket: True)
 
         restore_mod._run_send("project", site=SITE, bench_path="/bench", verbose=False)

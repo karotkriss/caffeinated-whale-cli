@@ -360,7 +360,7 @@ class TestMutualExclusions:
             self._bare_call(monkeypatch, latest=True, backup_file=DB_FILENAME)
         assert excinfo.value.exit_code != 0
 
-    def test_selector_with_send_exits_nonzero(self, monkeypatch):
+    def test_selector_with_receive_exits_nonzero(self, monkeypatch):
         with pytest.raises(typer.Exit) as excinfo:
-            self._bare_call(monkeypatch, latest=True, send=True)
+            self._bare_call(monkeypatch, latest=True, receive=True)
         assert excinfo.value.exit_code != 0
