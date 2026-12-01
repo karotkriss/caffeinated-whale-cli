@@ -201,6 +201,18 @@ class TestRoles:
         core_jobs._dispatch("apps-update", {"project": "p"}, {"force": True}, False, {}, None)
         assert seen == [False, False, True]
 
+    def test_only_an_admin_skips_the_update_backup(self, daemon):
+        update = {"verb": "apps-update", "target": {"project": "p"}, "args": {"apps": ["frappe"]}}
+        otto = self._as(daemon, "otto")
+        assert _req(daemon, "/api/v1/jobs", update, otto)[0] == 202
+        started = len(daemon.jobs)
+        update["args"]["no_backup"] = True
+        status, body, _ = _req(daemon, "/api/v1/jobs", update, otto)
+        assert status == 403 and _code(body) == "auth.role_forbidden"
+        assert len(daemon.jobs) == started
+        assert _req(daemon, "/api/v1/jobs", update, self._as(daemon, "ana"))[0] == 202
+        assert len(daemon.jobs) == started + 1
+
     def test_an_operator_cannot_retry_an_admin_only_job(self, daemon, monkeypatch):
         cookie = self._as(daemon, "otto")
         monkeypatch.setattr(core_jobs, "read_job", lambda job_id, **kw: {"verb": "rm"})

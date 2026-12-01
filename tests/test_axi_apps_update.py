@@ -10,15 +10,19 @@ document there - and an exit code that reads ``report.ok``.
 """
 
 import json
+import types
 
 import pytest
 import typer
+from typer.testing import CliRunner
 
 from caffeinated_whale_cli.commands import apps as apps_mod
 from caffeinated_whale_cli.commands import axi as axi_mod
 from caffeinated_whale_cli.commands import update as update_mod
 from caffeinated_whale_cli.core import update as core_update
 from caffeinated_whale_cli.core import update_preflight
+from caffeinated_whale_cli.core.envelope import Result, Status
+from caffeinated_whale_cli.main import app as main_app
 
 from .test_apps import (
     FakeFrappeContainer,
@@ -408,7 +412,9 @@ def preflight_finds(monkeypatch):
     calls = []
 
     def arm(*pairs):
-        def fake(container, bench_path, *, project, bench=None, path=None, local_only=False):
+        def fake(
+            container, bench_path, *, project, bench=None, path=None, local_only=False, backup=True
+        ):
             calls.append((project, local_only))
             findings = [
                 update_preflight.PreflightFinding(
@@ -579,3 +585,63 @@ class TestSkipRequirements:
 
         out = capsys.readouterr().out
         assert "Skipped bench setup requirements (--skip-requirements)" in out
+
+
+# ---------------------------------------------------------------- --no-backup opt-out
+
+
+class TestNoBackupOnEverySurface:
+    """A core update backs every site up unless the caller opts out with --no-backup,
+    bench update's own flag name; each surface's parsed flag must reach the core."""
+
+    SURFACES = {
+        "apps update": lambda: (apps_mod.app, ["update", "proj", "frappe", "--no-recache"]),
+        "update": lambda: (main_app, ["update", "proj", "--app", "frappe", "--no-recache"]),
+        "axi apps update": lambda: (axi_mod.app, ["apps", "update", "proj", "frappe"]),
+    }
+
+    @pytest.fixture()
+    def backed_up(self, monkeypatch, wired, preflight_finds):
+        preflight_finds()
+        monkeypatch.setattr(
+            core_update.bench_sites, "list_sites", lambda *a, **k: ["b.localhost", "a.localhost"]
+        )
+        sites = []
+
+        def capture(project, *, site, bench_path, with_files, reason, on_event):
+            sites.append(site)
+            bset = types.SimpleNamespace(key=f"{project}/{site}/x", verified=True, checks=[])
+            return Result(status=Status.OK, data=bset)
+
+        monkeypatch.setattr(core_update.backup_store, "capture", capture)
+        return sites
+
+    @pytest.mark.parametrize("surface", SURFACES)
+    def test_backs_up_every_site_by_default(self, surface, backed_up, wired):
+        app, argv = self.SURFACES[surface]()
+
+        result = CliRunner().invoke(app, argv)
+
+        assert result.exit_code == 0, result.output
+        assert backed_up == ["a.localhost", "b.localhost"]
+        assert any("git reset --hard" in c for c in wired.calls)
+
+    @pytest.mark.parametrize("surface", SURFACES)
+    def test_no_backup_skips_it_and_still_updates(self, surface, backed_up, wired):
+        app, argv = self.SURFACES[surface]()
+
+        result = CliRunner().invoke(app, [*argv, "--no-backup"])
+
+        assert result.exit_code == 0, result.output
+        assert backed_up == []
+        assert any("git reset --hard" in c for c in wired.calls)
+
+    def test_the_structured_documents_carry_the_backup_outcome(self, backed_up):
+        human = CliRunner().invoke(apps_mod.app, ["update", "proj", "frappe", "--json"])
+        agent = CliRunner().invoke(axi_mod.app, ["apps", "update", "proj", "frappe", "--no-backup"])
+
+        assert human.exit_code == 0 and agent.exit_code == 0, (human.output, agent.output)
+        doc = json.loads(human.stdout)
+        assert doc["safety_backup"] == "taken"
+        assert doc["safety_backup_sets"] == ["proj/a.localhost/x", "proj/b.localhost/x"]
+        assert "safety_backup: skipped_no_backup" in agent.stdout

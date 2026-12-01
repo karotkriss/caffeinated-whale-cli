@@ -2027,6 +2027,15 @@ def axi_apps_update(
         ),
     ),
     dep_source: list[str] = typer.Option(None, "--dep-source", help=_AXI_DEP_SOURCE_HELP),
+    no_backup: bool = typer.Option(
+        False,
+        "--no-backup",
+        help=(
+            "Updating frappe or erpnext: do not back up the sites before the update "
+            "(bench update's own --no-backup). By default every site of the bench is "
+            "backed up to the backup store after the preflight passes."
+        ),
+    ),
 ) -> None:
     """Update app(s) and migrate affected sites; emit the report as TOON.
 
@@ -2072,6 +2081,10 @@ def axi_apps_update(
     apps in `data_loss_apps` and exits 1 with NOTHING run - under `--no-preflight`
     too. `--force` accepts the loss: the reset runs and `data_loss_apps` names the
     apps it was allowed to discard work in. It never passes a blocker.
+
+    Once the preflight passes, a core update backs up every site of the bench to the
+    backup store before anything changes (a blocker refuses before any backup), and a
+    backup that does not verify stops it with nothing changed. `--no-backup` skips it.
     """
     try:
         result = core_update.update(
@@ -2090,6 +2103,7 @@ def axi_apps_update(
             fix_branches=fix_branches,
             with_deps=with_deps is True,
             dep_sources=_axi_dep_sources(dep_source),
+            backup=no_backup is not True,
         )
     except CwcliError as error:
         emit_axi_error(error)

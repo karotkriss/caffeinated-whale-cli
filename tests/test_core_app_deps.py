@@ -690,7 +690,7 @@ def _remote_app(tmp_path, *, with_hooks=True):
 
     # Ignore the host's global/system git config, so no commit signing or credential
     # helper there makes each commit wait on an agent (the unit tier's slow guard).
-    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_EDITOR="true")
     repo = tmp_path / "rangeapp"
     (repo / "rangeapp").mkdir(parents=True)
     (repo / "pyproject.toml").write_text(
@@ -701,6 +701,7 @@ def _remote_app(tmp_path, *, with_hooks=True):
     if with_hooks:
         (repo / "rangeapp" / "hooks.py").write_text('required_apps = ["payments"]\n')
     git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    git += ["-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"]
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=env)
     subprocess.run([*git, "add", "-A"], check=True, env=env)
     subprocess.run([*git, "commit", "-q", "-m", "init"], check=True, env=env)

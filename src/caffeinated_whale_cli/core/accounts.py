@@ -104,9 +104,10 @@ class Account:
 
 def admin_only(verb: object, args: object = None) -> bool:
     """Whether a job of ``verb`` with ``args`` needs an Admin: an ``ADMIN_VERBS`` verb,
-    an app checkout or update that discards local work (``reset`` / ``force``), or a
-    publish that points a name somewhere other than the machine's own address (a
-    per-site address override) or repoints another bench's publication (``move``)."""
+    an app checkout or update that discards local work (``reset`` / ``force``), an app
+    update that skips the safety backup (``no_backup``), or a publish that points a name
+    somewhere other than the machine's own address (a per-site address override) or
+    repoints another bench's publication (``move``)."""
     if verb in ADMIN_VERBS:
         return True
     if isinstance(args, dict) and verb in ("publish-site", "new-site"):
@@ -115,8 +116,8 @@ def admin_only(verb: object, args: object = None) -> bool:
             str(publish.get("address") or "").strip() or publish.get("move") is True
         ):
             return True
-    flag = {"apps-checkout": "reset", "apps-update": "force"}.get(str(verb))
-    return flag is not None and isinstance(args, dict) and args.get(flag) is True
+    flags = {"apps-checkout": ("reset",), "apps-update": ("force", "no_backup")}.get(str(verb), ())
+    return isinstance(args, dict) and any(args.get(f) is True for f in flags)
 
 
 def store_path() -> Path:

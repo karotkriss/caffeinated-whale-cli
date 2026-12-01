@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import os
 import shlex
 import subprocess
 
@@ -1846,13 +1847,15 @@ class TestCheckoutRefusesADirtyTree:
         import subprocess
 
         def git(cwd, *args):
-            subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+            env = {**os.environ, "GIT_EDITOR": "true"}  # never wait on an editor
+            subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
 
         origin, app = tmp_path / "origin", tmp_path / "app"
         git(tmp_path, "init", "-q", "-b", "main", str(origin))
         # Hermetic commits: the developer's global config may sign commits (gpg/ssh),
         # which waits on an agent and once made this test take 20 s instead of 1.
-        for k, v in {"user.email": "t@t", "user.name": "t", "commit.gpgsign": "false"}.items():
+        local = {"commit.gpgSign": "false", "tag.gpgSign": "false"}
+        for k, v in {"user.email": "t@t", "user.name": "t", **local}.items():
             git(origin, "config", k, v)
         (origin / "hooks.py").write_text("v = 1\n")
         git(origin, "add", ".")

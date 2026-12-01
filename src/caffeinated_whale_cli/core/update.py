@@ -62,7 +62,16 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..utils import bench_sites, cache, db_utils
-from . import app_deps, bench_ops, bench_read, credbridge, resolvers, supervision, update_preflight
+from . import (
+    app_deps,
+    backup_store,
+    bench_ops,
+    bench_read,
+    credbridge,
+    resolvers,
+    supervision,
+    update_preflight,
+)
 from . import apps as core_apps
 from . import docker as core_docker
 from .envelope import Message, Result, Status
@@ -161,6 +170,12 @@ class UpdateReport:
     data_loss_apps: list[str]
     aborted: bool  # the fan-out stopped early (Ctrl-C / an unexpected error)
     ok: bool  # pre-computed aggregate; the frontends' exit code reads THIS
+    # The safety backup before a core update: "taken" (``safety_backup_sets`` are the
+    # verified store sets that restore the pre-update state), "skipped_no_backup"
+    # (--no-backup), "skipped_no_sites" (the bench has none), or None when it did not
+    # apply (not a core update) or the run stopped before it.
+    safety_backup: str | None = None
+    safety_backup_sets: list[str] = dataclasses.field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -229,7 +244,26 @@ class UpdatePreflight:
     local_only: bool = False  # --no-preflight: only the data-loss guard ran
 
 
-UpdateEvent = UpdateStepStart | UpdateOutput | UpdateStepEnd | UpdatePreflight | UpdateAborted
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SafetyBackupDone:
+    """The safety backup before a core update finished: one verified store set per site.
+
+    Emitted only after the preflight passed. ``sets`` are the store keys a roll-back
+    restores (the web UI's job page reads this event by its type name).
+    """
+
+    sets: list[str]
+    message: str
+
+
+UpdateEvent = (
+    UpdateStepStart
+    | UpdateOutput
+    | UpdateStepEnd
+    | UpdatePreflight
+    | UpdateAborted
+    | SafetyBackupDone
+)
 
 OnEvent = Callable[[UpdateEvent], None]
 
@@ -652,6 +686,7 @@ def _build_report(
     preflight_blocked: bool = False,
     data_loss_refused: bool = False,
     data_loss_apps: list[str] | None = None,
+    safety_backup: tuple[str, list[str]] | None = None,
     aborted: bool,
 ) -> UpdateReport:
     """Assemble the report and pre-compute ``ok``.
@@ -721,6 +756,8 @@ def _build_report(
         data_loss_apps=list(data_loss_apps or []),
         aborted=aborted,
         ok=ok,
+        safety_backup=safety_backup[0] if safety_backup else None,
+        safety_backup_sets=list(safety_backup[1]) if safety_backup else [],
     )
 
 
@@ -1317,6 +1354,8 @@ def _frappe_checks(
     with_deps: bool = False,
     dep_sources: dict[str, str] | None = None,
     sites_filter: list[str] | None = None,
+    before_change: Callable[[], tuple[str, list[str]] | None] = lambda: None,
+    backup: bool = True,
     emit: OnEvent,
     warnings: list[Message],
 ) -> tuple[list[PreflightFinding], list[str], Result[UpdateReport] | None]:
@@ -1348,6 +1387,7 @@ def _frappe_checks(
             bench=bench,
             path=path,
             local_only=not preflight,
+            backup=backup,
         )
         if not dependency_checks:
             return outcome
@@ -1424,7 +1464,9 @@ def _frappe_checks(
         return outcome.findings if preflight else dependency
 
     findings, at_risk = assess(outcome)
+    safety_backup = None
     if with_deps and (force or not at_risk) and _installable(blocking()):
+        safety_backup = before_change()  # the install changes sites: the backup comes first
         _install_required(
             project_name,
             bench_path=bench_path,
@@ -1469,9 +1511,103 @@ def _frappe_checks(
         preflight_blocked=blocked,
         data_loss_refused=refused,
         data_loss_apps=at_risk_apps,
+        safety_backup=safety_backup,
         aborted=False,
     )
     return findings, at_risk_apps, Result(status=Status.WARNING, data=report, warnings=warnings)
+
+
+def _safety_backups(
+    container, project_name: str, bench_path: str, *, backup: bool, emit: OnEvent
+) -> tuple[str, list[str]]:
+    """One verified store set per site of the bench before a core (frappe/erpnext) update.
+
+    Runs only AFTER the preflight passed, so a blocker refuses in seconds instead of
+    after every site was backed up. ``backup=False`` (``--no-backup``) skips it and
+    says so in the run's narration. A set that does not verify stops the update
+    before anything moves.
+    """
+    if not backup:
+        emit(
+            UpdateStepStart(
+                phase="safety_backup",
+                message="--no-backup: the sites are NOT backed up before this core update.",
+            )
+        )
+        return "skipped_no_backup", []
+    listed = bench_sites.list_sites(container, bench_path)
+    if listed is None:
+        raise CwcliError(
+            ErrorKind.PRECONDITION,
+            "backups.sites_unknown",
+            f"The sites of {bench_path} could not be listed, so they cannot be backed up; "
+            "nothing was changed.",
+            hint="Check the bench, or pass --no-backup to update without a backup.",
+        )
+    sites = sorted(listed)
+    if not sites:
+        emit(
+            UpdateStepStart(
+                phase="safety_backup",
+                message="No sites on this bench; no safety backup taken.",
+            )
+        )
+        return "skipped_no_sites", []
+    plural = "s" if len(sites) != 1 else ""
+    emit(
+        UpdateStepStart(
+            phase="safety_backup",
+            total=len(sites),
+            message=f"Core update: backing up {len(sites)} site{plural} first "
+            f"({', '.join(sites)}).",
+        )
+    )
+    keys: list[str] = []
+    for i, site in enumerate(sites, 1):
+        phase = "safety_backup_site"
+        emit(UpdateStepStart(phase=phase, item=site, index=i, total=len(sites)))
+
+        def narrate(event, site=site, phase=phase) -> None:
+            # The store's own steps, as this site's output lines (one step per site).
+            text = getattr(event, "message", None) or getattr(event, "text", "")
+            emit(UpdateOutput(phase=phase, item=site, stream="stdout", text=f"{text}\n"))
+
+        bset = backup_store.capture(
+            project_name,
+            site=site,
+            bench_path=bench_path,
+            with_files=True,
+            reason="before-core-update",
+            on_event=narrate,
+        ).data
+        if bset is None or not bset.verified:
+            detail = "; ".join(
+                f"{c.name}: {c.detail}" for c in (bset.checks if bset else []) if not c.ok
+            )
+            emit(
+                UpdateStepEnd(
+                    phase=phase,
+                    item=site,
+                    status="failed",
+                    message=f"The backup of {site} did not verify",
+                )
+            )
+            raise CwcliError(
+                ErrorKind.PRECONDITION,
+                "backups.safety_failed",
+                f"The backup of {site} did not verify ({detail or 'no set'}); nothing was "
+                "changed.",
+                hint="Fix the backup first, then run this again.",
+            )
+        emit(UpdateStepEnd(phase=phase, item=site, message=f"Backed up {site} ({i}/{len(sites)})"))
+        keys.append(bset.key)
+    emit(
+        SafetyBackupDone(
+            sets=keys,
+            message=f"{len(keys)} verified set{plural} in the backup store.",
+        )
+    )
+    return "taken", keys
 
 
 # ------------------------------------------------------------------------------ verb
@@ -1497,6 +1633,7 @@ def update(
     fix_branches: bool = False,
     with_deps: bool = False,
     dep_sources: dict[str, str] | None = None,
+    backup: bool = True,
     auto_start: bool = False,
     on_event: OnEvent | None = None,
 ) -> Result[UpdateReport]:
@@ -1536,6 +1673,12 @@ def update(
     could not be checked) returns a report with ``data_loss_refused=True`` and
     nothing run, whether or not ``preflight`` is set. It also re-owns app repos git
     refuses for dubious ownership, as it does before the per-app pull.
+
+    ``backup`` takes one verified store set per live site of the bench before a
+    core update changes anything, and only AFTER the checks above passed, so a
+    blocker refuses in seconds rather than after every site was backed up.
+    ``backup=False`` (``--no-backup``, bench's own flag name) skips it. A set that
+    does not verify raises ``backups.safety_failed`` with nothing changed.
 
     Returns ``NEEDS_CHOICE`` for the multi-bench and stopped-container forks, raises
     :class:`CwcliError` for hard failures, and otherwise returns the report - which
@@ -1598,6 +1741,28 @@ def update(
         core_reset = any(app.lower() in CORE_APPS for app in apps)
         findings: list[PreflightFinding] | None = None
         discarding: list[str] | None = None
+        backed_up: list[tuple[str, list[str]]] = []
+
+        def before_change() -> tuple[str, list[str]] | None:
+            # Once, after the checks passed and before the first change to a site (a
+            # --with-deps install inside the checks, else the reset): every site's
+            # stale locks are cleared (a held migrate lock refuses here, before any
+            # backup - captain 2026-10-28), then the safety backup.
+            if core_reset and not backed_up:
+                _unlock_every_site(
+                    frappe_container,
+                    bench_path,
+                    project_name=project_name,
+                    emit=emit,
+                    warnings=warnings,
+                )
+                backed_up.append(
+                    _safety_backups(
+                        frappe_container, project_name, bench_path, backup=backup, emit=emit
+                    )
+                )
+            return backed_up[0] if backed_up else None
+
         if core_reset:
             findings, discarding, refusal = _frappe_checks(
                 frappe_container,
@@ -1613,6 +1778,8 @@ def update(
                 with_deps=with_deps,
                 dep_sources=dep_sources,
                 sites_filter=sites,
+                before_change=before_change,
+                backup=backup,
                 emit=emit,
                 warnings=warnings,
             )
@@ -1637,6 +1804,7 @@ def update(
             if refusal is not None:
                 return refusal
 
+        safety_backup = before_change()
         return _update_apps(
             frappe_container,
             project_name=project_name,
@@ -1655,6 +1823,7 @@ def update(
             discarding=discarding,
             emit=emit,
             warnings=warnings,
+            safety_backup=safety_backup,
         )
 
 
@@ -1675,6 +1844,7 @@ def _update_apps(  # noqa: C901 - the state machine's phases are the function
     core_reset: bool = False,
     preflight_findings: list[PreflightFinding] | None = None,
     discarding: list[str] | None = None,
+    safety_backup: tuple[str, list[str]] | None = None,
     emit: OnEvent,
     warnings: list[Message],
 ) -> Result[UpdateReport]:
@@ -1708,17 +1878,6 @@ def _update_apps(  # noqa: C901 - the state machine's phases are the function
     # clearing (see _restore_pre_maintenance_on_abort). Empty until recorded below, so
     # an abort before the migrate loop finds nothing to restore.
     pre_maintenance: dict[str, bool | None] = {}
-
-    if core_reset:
-        # Captain 2026-10-28: a stale document lock on one site killed a core
-        # update mid-migrate; clear every site's locks folder first, listing them.
-        _unlock_every_site(
-            frappe_container,
-            bench_path,
-            project_name=project_name,
-            emit=emit,
-            warnings=warnings,
-        )
 
     try:
         if core_reset:
@@ -2247,6 +2406,7 @@ def _update_apps(  # noqa: C901 - the state machine's phases are the function
             requirements_cause=requirements_cause,
             app_imports=app_imports,
             resync=resync,
+            safety_backup=safety_backup,
             aborted=aborted and bool(sites_to_migrate),
         )
         if aborted:
