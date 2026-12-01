@@ -1416,7 +1416,7 @@ class TestSkipAssets:
         assert "watch" not in programs
         assert {"web", "socketio", "schedule", "worker"} <= set(programs)
         (skipped,) = [w for w in result.warnings if w.code == "init.assets_skipped"]
-        assert f"cwcli run {PROJECT} --path {BENCH_PATH} setup procfile" in skipped.text
+        assert f"'watch: bench watch' back to {BENCH_PATH}/Procfile" in skipped.text
 
     def test_default_keeps_the_watch_program(self, monkeypatch, patched, tmp_path):
         container = FakeContainer()

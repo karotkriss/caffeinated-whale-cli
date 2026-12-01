@@ -1733,8 +1733,8 @@ def init_bench(
         if bench_created:
             text += (
                 " The 'watch' process was left out of the bench's Procfile so starting the "
-                "bench does not build them; restore it with "
-                f"'cwcli run {project_name} {bench_flag} setup procfile'."
+                "bench does not build them; to restore it, add the line 'watch: bench watch' "
+                f"back to {bench_full_path}/Procfile."
             )
         emit(InitNotice(code="init.assets_skipped", text=text))
         warnings.append(Message("init.assets_skipped", text))
