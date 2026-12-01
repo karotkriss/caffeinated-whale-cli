@@ -265,6 +265,9 @@ def test_send_non_tty_without_selector_refuses(running_instance):
 
 def test_send_with_an_unmatched_backup_file_refuses(running_instance):
     inst = running_instance
+    # A real backup must exist, so the refusal is the selector's, not "no backups".
+    r = harness.run_cwcli("backup", inst.name, "--site", inst.site, "-y")
+    assert r.returncode == 0, r.stdout + r.stderr
     r = harness.run_cwcli(
         "restore", inst.name, "--send", "--backup-file", "20990101_000000-nope-database.sql.gz"
     )
