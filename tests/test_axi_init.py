@@ -308,6 +308,26 @@ class TestFrappeRef:
         assert calls["instance"] == []
 
 
+class TestSkipAssets:
+    def test_skip_assets_passes_through_to_the_core(self, monkeypatch):
+        _no_admin_env(monkeypatch)
+        calls = _patch_stages(monkeypatch)
+
+        result = runner.invoke(
+            axi_mod.app, ["init", "proj", "--admin-password", "a", "--skip-assets"]
+        )
+        assert result.exit_code == 0
+        assert calls["bench"][0]["skip_assets"] is True
+
+    def test_omitting_skip_assets_defaults_to_false(self, monkeypatch):
+        _no_admin_env(monkeypatch)
+        calls = _patch_stages(monkeypatch)
+
+        result = runner.invoke(axi_mod.app, ["init", "proj", "--admin-password", "a"])
+        assert result.exit_code == 0
+        assert calls["bench"][0]["skip_assets"] is False
+
+
 class TestFrappeUrl:
     def test_frappe_url_passes_through_to_the_core(self, monkeypatch):
         _no_admin_env(monkeypatch)

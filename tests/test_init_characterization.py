@@ -222,6 +222,7 @@ def run_init(
         install_erpnext=False,
         erpnext_branch="version-16",
         uid=None,
+        skip_assets=False,
     )
     params.update(overrides)
 
@@ -291,6 +292,14 @@ class TestExecOrderAndCommands:
             "cd /workspace && bench init --skip-redis-config-generation "
             "--frappe-branch my-feature --frappe-path https://github.com/me/frappe "
             "frappe-bench"
+        )
+
+    def test_skip_assets_reaches_bench_init(self, monkeypatch, tmp_path):
+        r = run_init(monkeypatch, tmp_path, skip_assets=True)
+        bench_init = next(c["command"] for c in r.api.exec_calls if "bench init" in c["command"])
+        assert bench_init == (
+            "cd /workspace && bench init --skip-redis-config-generation "
+            "--frappe-branch version-16 --skip-assets frappe-bench"
         )
 
     def test_host_compose_calls_and_compose_rewrite(self, monkeypatch, tmp_path, capsys):

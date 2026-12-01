@@ -1252,6 +1252,7 @@ def init_bench(
     auto_start: bool = False,
     stream_output: bool = False,
     uid: int | None = None,
+    skip_assets: bool = False,
     on_event: OnEvent | None = None,
 ) -> Result[InitReport]:
     """Provision a bench and site inside a running instance.
@@ -1285,6 +1286,13 @@ def init_bench(
     :func:`core.credbridge.credential_bridge` context ``apps`` install/update
     use, so it authenticates through the host's ``gh``/``glab`` with no token
     ever entering the container.
+
+    ``skip_assets`` passes ``--skip-assets`` to ``bench init`` (and to the
+    ERPNext ``bench get-app``), skipping the JS/CSS build - the most
+    memory-hungry step - for benches that never serve a UI, and drops the
+    ``watch`` line from a new bench's Procfile, since ``bench watch`` would run
+    the same full build on the first start. The desk does not render until the
+    assets are built later with ``bench build``.
     """
     emit = on_event or _noop
     warnings: list[Message] = []
@@ -1494,6 +1502,8 @@ def init_bench(
         # above is the branch/tag to check out within it. Omitted -> upstream repo.
         if frappe_url:
             bench_init_args += ["--frappe-path", shlex.quote(frappe_url)]
+        if skip_assets:
+            bench_init_args.append("--skip-assets")
         bench_init_args.append(shlex.quote(bench_name))
         # bench's OWN --verbose streams ~23k lines cwcli otherwise just decodes and
         # discards; gate it behind cwcli's --verbose (stream_output) so a plain
@@ -1534,6 +1544,17 @@ def init_bench(
                 phase="bench_init",
                 emit=emit,
                 collect=not stream_output,
+            )
+        if skip_assets:
+            _run_exec(
+                frappe_container,
+                _build_cd_command(
+                    bench_full_path,
+                    "grep -v '^[[:space:]]*watch:' Procfile > Procfile.tmp"
+                    " && mv Procfile.tmp Procfile",
+                ),
+                phase="bench_init",
+                emit=emit,
             )
         emit(InitStepEnd(phase="bench_init"))
         bench_created = True
@@ -1676,7 +1697,7 @@ def init_bench(
             _build_cd_command(
                 bench_full_path,
                 f"{uv_off}bench get-app --branch {shlex.quote(erpnext_branch)} "
-                "--resolve-deps erpnext",
+                f"--resolve-deps {'--skip-assets ' if skip_assets else ''}erpnext",
             ),
             phase="erpnext_get",
             emit=emit,
@@ -1703,6 +1724,20 @@ def init_bench(
         )
         emit(InitStepEnd(phase="erpnext_install"))
         erpnext_installed = True
+    if skip_assets and (bench_created or erpnext_installed):
+        bench_flag = f"--path {shlex.quote(bench_full_path)}"
+        text = (
+            "Assets were not built (--skip-assets), so the site's web UI will not render "
+            f"until you run 'cwcli run {project_name} {bench_flag} build'."
+        )
+        if bench_created:
+            text += (
+                " The 'watch' process was left out of the bench's Procfile so starting the "
+                "bench does not build them; to restore it, add the line 'watch: bench watch' "
+                f"back to {bench_full_path}/Procfile."
+            )
+        emit(InitNotice(code="init.assets_skipped", text=text))
+        warnings.append(Message("init.assets_skipped", text))
     # A reused bench may be serving with processes that cannot import ERPNext; a
     # bench this run created is not serving yet.
     reloaded = reload_for_installed_apps(
