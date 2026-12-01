@@ -200,7 +200,8 @@ class TestCommandWiring:
             verbose=False,
         )
         params.update(overrides)
-        restore_mod.restore(**params)
+        # __wrapped__ skips @handle_docker_errors' live Docker check (none in CI).
+        restore_mod.restore.__wrapped__(**params)
 
     def test_send_forwards_the_selectors(self, monkeypatch):
         seen: dict = {}
