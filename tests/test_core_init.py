@@ -9,6 +9,7 @@ silence, and plain-data DTOs.
 
 import dataclasses
 import json
+import shlex
 import subprocess
 import time
 import urllib.request
@@ -16,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from caffeinated_whale_cli.core import db_access
+from caffeinated_whale_cli.core import db_access, supervision
 from caffeinated_whale_cli.core import docker as core_docker
 from caffeinated_whale_cli.core import exec_stream as exec_stream_mod
 from caffeinated_whale_cli.core import init as core_init
@@ -1376,8 +1377,52 @@ class TestExecOrderAndSecrets:
         assert not any("bench new-site" in c for c in commands)
 
 
+# The dev Procfile frappe/bench writes for a new bench (bench/config/templates/Procfile).
+BENCH_PROCFILE = """redis_cache: redis-server config/redis_cache.conf
+redis_queue: redis-server config/redis_queue.conf
+web: bench serve --port 8000
+socketio: /usr/bin/node apps/frappe/socketio.js
+watch: bench watch
+schedule: bench schedule
+worker: bench worker 1>> logs/worker.log 2>> logs/worker.error.log
+"""
+
+
+class _LocalShell:
+    def exec_run(self, cmd, **kwargs):
+        done = subprocess.run(list(cmd), capture_output=True)
+        return done.returncode, done.stdout
+
+
+def _programs_after_init(tmp_path, container) -> list[str]:
+    """Replay init's Procfile execs on a real bench Procfile, then read it as `start` does."""
+    (tmp_path / "Procfile").write_text(BENCH_PROCFILE)
+    for call in container.client.api.exec_calls:
+        command = call["command"]
+        if "Procfile" in command:
+            local = command.replace(shlex.quote(BENCH_PATH), shlex.quote(str(tmp_path)))
+            subprocess.run(["bash", "-c", local], check=True)
+    return supervision.procfile_programs(_LocalShell(), str(tmp_path))
+
+
 class TestSkipAssets:
     """`skip_assets` reaches `bench init --skip-assets`; the default build is unchanged."""
+
+    def test_skip_assets_leaves_no_watch_program(self, monkeypatch, patched, tmp_path):
+        container = FakeContainer()
+        use_container(monkeypatch, container)
+        result = core_init.init_bench(PROJECT, **bench_kwargs(skip_assets=True))
+        programs = _programs_after_init(tmp_path, container)
+        assert "watch" not in programs
+        assert {"web", "socketio", "schedule", "worker"} <= set(programs)
+        (skipped,) = [w for w in result.warnings if w.code == "init.assets_skipped"]
+        assert f"cwcli run {PROJECT} --path {BENCH_PATH} setup procfile" in skipped.text
+
+    def test_default_keeps_the_watch_program(self, monkeypatch, patched, tmp_path):
+        container = FakeContainer()
+        use_container(monkeypatch, container)
+        core_init.init_bench(PROJECT, **bench_kwargs())
+        assert "watch" in _programs_after_init(tmp_path, container)
 
     def test_skip_assets_reaches_bench_init_and_erpnext_get_app(self, monkeypatch, patched):
         container = FakeContainer()
@@ -1426,6 +1471,7 @@ class TestSkipAssets:
         assert any("--skip-assets erpnext" in c for c in commands)
         skipped = [w for w in result.warnings if w.code == "init.assets_skipped"]
         assert len(skipped) == 1
+        assert "watch" not in skipped[0].text
 
 
 class TestCustomFrappeUrl:

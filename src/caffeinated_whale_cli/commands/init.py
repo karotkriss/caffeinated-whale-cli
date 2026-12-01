@@ -604,7 +604,8 @@ def init(
         "--skip-assets",
         help="Pass --skip-assets to 'bench init' (and the ERPNext get-app) to skip the "
         "memory-hungry JS/CSS build, for benches that never serve a UI. The web UI will not "
-        "render until assets are built; init prints the build command to run.",
+        "render until assets are built; init prints the build command to run. A new bench's "
+        "Procfile also leaves out 'watch', so starting it does not build them.",
     ),
     uid: int | None = typer.Option(
         None,

@@ -1289,8 +1289,10 @@ def init_bench(
 
     ``skip_assets`` passes ``--skip-assets`` to ``bench init`` (and to the
     ERPNext ``bench get-app``), skipping the JS/CSS build - the most
-    memory-hungry step - for benches that never serve a UI. The desk does not
-    render until the assets are built later with ``bench build``.
+    memory-hungry step - for benches that never serve a UI, and drops the
+    ``watch`` line from a new bench's Procfile, since ``bench watch`` would run
+    the same full build on the first start. The desk does not render until the
+    assets are built later with ``bench build``.
     """
     emit = on_event or _noop
     warnings: list[Message] = []
@@ -1543,6 +1545,17 @@ def init_bench(
                 emit=emit,
                 collect=not stream_output,
             )
+        if skip_assets:
+            _run_exec(
+                frappe_container,
+                _build_cd_command(
+                    bench_full_path,
+                    "grep -v '^[[:space:]]*watch:' Procfile > Procfile.tmp"
+                    " && mv Procfile.tmp Procfile",
+                ),
+                phase="bench_init",
+                emit=emit,
+            )
         emit(InitStepEnd(phase="bench_init"))
         bench_created = True
 
@@ -1712,10 +1725,17 @@ def init_bench(
         emit(InitStepEnd(phase="erpnext_install"))
         erpnext_installed = True
     if skip_assets and (bench_created or erpnext_installed):
+        bench_flag = f"--path {shlex.quote(bench_full_path)}"
         text = (
             "Assets were not built (--skip-assets), so the site's web UI will not render "
-            f"until you run 'cwcli run {project_name} --path {shlex.quote(bench_full_path)} build'."
+            f"until you run 'cwcli run {project_name} {bench_flag} build'."
         )
+        if bench_created:
+            text += (
+                " The 'watch' process was left out of the bench's Procfile so starting the "
+                "bench does not build them; restore it with "
+                f"'cwcli run {project_name} {bench_flag} setup procfile'."
+            )
         emit(InitNotice(code="init.assets_skipped", text=text))
         warnings.append(Message("init.assets_skipped", text))
     # A reused bench may be serving with processes that cannot import ERPNext; a
