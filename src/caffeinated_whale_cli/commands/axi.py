@@ -2977,6 +2977,13 @@ def axi_init(
         "starting, for automation/CI. Distinct from container startup, which stage 1 "
         "always brings up regardless of this flag.",
     ),
+    skip_assets: bool = typer.Option(
+        False,
+        "--skip-assets",
+        help="Pass --skip-assets to 'bench init' (and the ERPNext get-app) to skip the "
+        "memory-hungry JS/CSS build, for test benches that never serve a UI. The web UI will "
+        "not render until assets are built with `cwcli axi build <project>`.",
+    ),
     uid: int = typer.Option(
         None,
         "--uid",
@@ -3161,6 +3168,7 @@ def axi_init(
             install_erpnext=install_erpnext,
             erpnext_branch=erpnext_branch,
             uid=uid,
+            skip_assets=skip_assets is True,
             on_event=_init_narrate,
         )
     except CwcliError as error:

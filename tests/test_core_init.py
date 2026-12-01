@@ -1376,6 +1376,45 @@ class TestExecOrderAndSecrets:
         assert not any("bench new-site" in c for c in commands)
 
 
+class TestSkipAssets:
+    """`skip_assets` reaches `bench init --skip-assets`; the default build is unchanged."""
+
+    def test_skip_assets_reaches_bench_init_and_erpnext_get_app(self, monkeypatch, patched):
+        container = FakeContainer()
+        use_container(monkeypatch, container)
+        result = core_init.init_bench(
+            PROJECT, **bench_kwargs(skip_assets=True, install_erpnext=True)
+        )
+        commands = [c["command"] for c in container.client.api.exec_calls]
+        assert next(c for c in commands if "bench init" in c) == (
+            "cd /workspace && bench init --skip-redis-config-generation "
+            "--frappe-branch version-16 --skip-assets frappe-bench"
+        )
+        # ERPNext's get-app builds assets too, so it must skip them as well.
+        assert next(c for c in commands if "bench get-app" in c).endswith(
+            "--resolve-deps --skip-assets erpnext"
+        )
+        # The user is told the UI needs a build, with a command they can run.
+        skipped = [w for w in result.warnings if w.code == "init.assets_skipped"]
+        assert len(skipped) == 1
+        assert f"cwcli run {PROJECT} build" in skipped[0].text
+
+    def test_default_never_skips_assets(self, monkeypatch, patched):
+        container = FakeContainer()
+        use_container(monkeypatch, container)
+        result = core_init.init_bench(PROJECT, **bench_kwargs(install_erpnext=True))
+        commands = [c["command"] for c in container.client.api.exec_calls]
+        assert not any("--skip-assets" in c for c in commands)
+        assert all(w.code != "init.assets_skipped" for w in result.warnings)
+
+    def test_reused_bench_reports_no_skipped_assets(self, monkeypatch, patched):
+        # A reused bench runs no bench init, so nothing was skipped by this run.
+        container = FakeContainer(dirs_exist={BENCH_PATH})
+        use_container(monkeypatch, container)
+        result = core_init.init_bench(PROJECT, **bench_kwargs(reuse_bench=True, skip_assets=True))
+        assert all(w.code != "init.assets_skipped" for w in result.warnings)
+
+
 class TestCustomFrappeUrl:
     """A fork's repo URL reaches `bench init --frappe-path`; omitting it is unchanged."""
 

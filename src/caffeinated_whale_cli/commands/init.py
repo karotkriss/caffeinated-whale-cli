@@ -179,6 +179,7 @@ class _InitRenderer:
             "init.uid_align_root_host",
             "init.db_password_not_applied",
             "site.reload_failed",
+            "init.assets_skipped",
         ):
             stderr_console.print(f"[yellow]Warning: {event.text}[/yellow]")
         elif code in ("instance.already_running", "instance.existing") and self.verbose:
@@ -598,6 +599,13 @@ def init(
         "--erpnext-branch",
         help="ERPNext branch to use when fetching the app (used with --install-erpnext).",
     ),
+    skip_assets: bool = typer.Option(
+        False,
+        "--skip-assets",
+        help="Pass --skip-assets to 'bench init' (and the ERPNext get-app) to skip the "
+        "memory-hungry JS/CSS build, for benches that never serve a UI. The web UI will not "
+        "render until you build assets with 'cwcli run <project> build'.",
+    ),
     uid: int | None = typer.Option(
         None,
         "--uid",
@@ -646,6 +654,7 @@ def init(
         cwcli init my-project --bench my-bench --site mysite.localhost
         cwcli init my-project --version 16 --install-erpnext
         cwcli init my-project --version 16.26.3
+        cwcli init my-project --skip-assets --admin-password mypass
         cwcli init my-project --frappe-branch version-16 --admin-password mypass
         cwcli init my-project --frappe-url https://github.com/me/frappe --frappe-branch my-feature
         sudo cwcli init my-project --uid 1001
@@ -767,6 +776,7 @@ def init(
                     auto_start=auto_start,
                     stream_output=verbose,
                     uid=uid,
+                    skip_assets=skip_assets is True,
                     on_event=renderer,
                 )
             finally:
