@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import time
+import types
 import urllib.request
 
 import pytest
@@ -26,6 +27,18 @@ from caffeinated_whale_cli.commands import ui as ui_cmd
 from caffeinated_whale_cli.main import app as root_app
 
 runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def _ui_private_subprocess(monkeypatch):
+    """Tests fake ``ui_cmd.subprocess.Popen``; giving ``ui`` its own namespace keeps
+    that fake off the real module, which macOS's ``ps``-based
+    ``daemon_identity.process_start_time`` calls while a fake child writes its pid."""
+    monkeypatch.setattr(
+        ui_cmd,
+        "subprocess",
+        types.SimpleNamespace(Popen=subprocess.Popen, DEVNULL=subprocess.DEVNULL),
+    )
 
 
 @pytest.fixture

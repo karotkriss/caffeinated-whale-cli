@@ -171,7 +171,8 @@ class TestOpenInVscodeCursorDevContainersResilience:
             vscode_utils.open_in_vscode("cursor", "proj-frappe-1", "/workspace/dev/frappe-bench")
 
         assert exc_info.value.exit_code == 1
-        assert "Cannot open without Dev Containers extension" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert "Cannot open without the Dev Containers extension" in err
 
     def test_vscode_path_unchanged(self, monkeypatch):
         """VS Code (non-Cursor) still works via the Microsoft id, untouched."""

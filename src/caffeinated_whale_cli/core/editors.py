@@ -209,8 +209,8 @@ def _ensure_extension(
         raise CwcliError(
             ErrorKind.PRECONDITION,
             "editor.extension_missing",
-            f"Cannot open without {name}.",
-            hint=f"Install the '{ids[0]}' extension in the editor, then retry.",
+            f"Cannot open without the {name}.",
+            hint=f"Install the {name} ('{ids[0]}') in the editor, then retry.",
         )
 
 
