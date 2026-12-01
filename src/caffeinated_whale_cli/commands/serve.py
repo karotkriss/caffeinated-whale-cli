@@ -2164,7 +2164,11 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             report = core_inspect.inspect(
-                project, refresh="auto", offer_choice=False, app_remotes=True
+                project,
+                refresh="auto",
+                offer_choice=False,
+                app_remotes=True,
+                with_git_remotes=True,
             ).data
         except CwcliError as e:
             self._send_core_error(e)

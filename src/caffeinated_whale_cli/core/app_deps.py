@@ -39,7 +39,7 @@ from dataclasses import dataclass, field, replace
 
 import toml
 
-from . import app_catalog, bench_read, git_refs, resolvers
+from . import app_catalog, bench_read, git_refs, git_remotes, resolvers
 from .envelope import Choice, Message, Result, Status
 from .errors import CwcliError, ErrorKind
 
@@ -402,7 +402,7 @@ def read_bench_apps(container, bench_path: str) -> dict[str, Declarations] | Non
     for name, files in record.items():
         if not isinstance(files, dict):
             continue
-        named = sorted(files.get("urls") or [], key=lambda pair: app_catalog.fetch_rank(pair[0]))
+        named = sorted(files.get("urls") or [], key=lambda pair: git_remotes.fetch_rank(pair[0]))
         keys = [k for k in (app_catalog.remote_key(url) for _, url in named) if k]
         found[name] = declarations_from(
             name,

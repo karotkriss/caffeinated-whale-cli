@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from 'vue'
-import { Button, Dropdown } from 'frappe-ui'
+import { Button, Dropdown, Tooltip } from 'frappe-ui'
 import { List, ListHeader, ListHeaderCell, ListRows, ListRow, ListCell } from 'frappe-ui/list'
 import { parseApp } from '../data/fleet'
 import AppNameCell from './AppNameCell.vue'
@@ -27,20 +27,24 @@ const rows = computed(() =>
     }
     const versions = [...new Set(installs.map((i) => i.version).filter(Boolean))]
     const branches = [...new Set(installs.map((i) => i.branch).filter(Boolean))]
-    return { name, installs, versions, branches }
+    // Each git remote, credentials already masked by cwcli; null when not read live.
+    const remotes = props.bench.git_remotes ? props.bench.git_remotes.filter((r) => r.app === name) : null
+    return { name, installs, versions, branches, remotes }
   }),
 )
+const remoteTip = (remotes) => remotes.map((r) => `${r.name}: ${r.url}${r.inline_credentials ? ' (credentials in URL: remove them so cwcli supplies auth)' : ''}`).join(' · ')
 const ctx = (name) => ({ project: props.project, host: props.host, bench: String(props.bench.index), benchName: props.bench.label, app: name })
 // Per-app menu: the plain checkout, then the reset form behind its own typed confirm.
 const menu = (name) => [{ group: 'Update', options: [{ label: `Update ${name}`, icon: 'lucide-package-check', onClick: () => openJob('apps-update', { ...ctx(name), args: { apps: name, sites: '' } }) }] }, menuOption('app.checkout', ctx(name)), dangerGroup(['app.checkout_reset'], ctx(name))]
 </script>
 
 <template>
-  <List class="-mx-3 list-row-px-3" :columns="{ base: ['minmax(0,1fr)', '6rem', '2.5rem'], md: ['minmax(12rem,1.5fr)', '6rem', 'minmax(0,1fr)', '5.5rem', '2.5rem'] }" :row-height="44">
+  <List class="-mx-3 list-row-px-3" :columns="{ base: ['minmax(0,1fr)', '6rem', '2.5rem'], md: ['minmax(12rem,1.5fr)', '6rem', 'minmax(0,1fr)', 'minmax(0,1.2fr)', '5.5rem', '2.5rem'] }" :row-height="44">
     <ListHeader>
       <ListHeaderCell>App</ListHeaderCell>
       <ListHeaderCell>Version</ListHeaderCell>
       <ListHeaderCell class="max-md:hidden">Branch at install</ListHeaderCell>
+      <ListHeaderCell class="max-md:hidden">Remote</ListHeaderCell>
       <ListHeaderCell class="max-md:hidden">Sites</ListHeaderCell>
       <ListHeaderCell />
     </ListHeader>
@@ -52,6 +56,17 @@ const menu = (name) => [{ group: 'Update', options: [{ label: `Update ${name}`, 
         <ListCell class="gap-1 overflow-hidden max-md:hidden">
           <span v-if="!item.branches.length" class="text-sm text-ink-gray-5">not installed on a site</span>
           <span v-else class="truncate font-mono text-xs text-ink-gray-6"><span class="lucide-git-branch mr-1 inline-block size-3 align-[-2px] text-ink-gray-4" aria-hidden="true" />{{ item.branches.slice(0, 2).join(' · ') }}</span>
+        </ListCell>
+        <ListCell class="gap-1 overflow-hidden max-md:hidden">
+          <span v-if="!item.remotes" class="text-sm text-ink-gray-5">not read</span>
+          <span v-else-if="!item.remotes.length" class="text-sm text-ink-gray-5">no remote</span>
+          <Tooltip v-else :text="remoteTip(item.remotes)">
+            <span class="flex min-w-0 items-center gap-1">
+              <span v-if="item.remotes.some((r) => r.inline_credentials)" class="lucide-triangle-alert size-3.5 shrink-0 text-ink-amber-6" role="img" aria-label="Credentials in a remote URL" />
+              <span class="truncate font-mono text-xs text-ink-gray-6">{{ item.remotes[0].url.replace(/^https?:\/\//, "") }}</span>
+              <span v-if="item.remotes.length > 1" class="shrink-0 text-xs text-ink-gray-4">+{{ item.remotes.length - 1 }}</span>
+            </span>
+          </Tooltip>
         </ListCell>
         <ListCell class="max-md:hidden"><span class="tabular-nums text-sm text-ink-gray-6">{{ item.installs.length }} / {{ bench.sites.length }}</span></ListCell>
         <ListCell class="justify-end">

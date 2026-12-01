@@ -1495,10 +1495,14 @@ def axi_inspect(
     ``axi status``/``axi logs``/``axi apps`` take); an unknown selector is a
     ``bench.not_found`` error (exit 1). Every tier still refreshes/caches every
     bench regardless of the selector - only the emitted report is narrowed.
+
+    A live (non-cache) read also reports each bench's ``git_remotes``: every app
+    remote's name and URL with credentials masked, and a warning for any URL that
+    carries inline credentials. Reachability is checked by ``axi apps list``.
     """
     refresh = "full" if update else ("cache_only" if no_refresh else "auto")
     try:
-        result = core_inspect.inspect(project, refresh=refresh, bench=bench)
+        result = core_inspect.inspect(project, refresh=refresh, bench=bench, with_git_remotes=True)
     except CwcliError as error:
         emit_axi_error(error)
         raise typer.Exit(exit_for(error.kind)) from None
@@ -1893,6 +1897,11 @@ def axi_apps_list(
     installed: bool = typer.Option(
         False, "--installed", help="Also report apps installed per site (all sites by default)."
     ),
+    check_remotes: bool = typer.Option(
+        False,
+        "--check-remotes",
+        help="Also check each app remote answers (read-only git ls-remote, 8s each).",
+    ),
 ) -> None:
     """List a bench's available apps, and (with --installed/--site) installed per site.
 
@@ -1911,6 +1920,12 @@ def axi_apps_list(
     starting a container is UI-coupled, so an agent composes `cwcli axi start`
     then this verb.
 
+    `remotes` lists every app's git remotes (URL credentials masked); a URL with
+    inline credentials is a warning. `--check-remotes` also checks each remote with a
+    bounded read-only `git ls-remote` through the credential bridge, filling
+    `reachable`/`error` (null without the flag); an unreachable or unchecked remote
+    is a warning, never a failed exit.
+
     `axi apps uninstall` deliberately does NOT exist (captain-locked,
     2026-07-15): letting an agent destroy site data is a product decision on
     its own evidence, not a side effect of a refactor. `axi apps install` was
@@ -1923,6 +1938,7 @@ def axi_apps_list(
             bench=bench,
             sites=list(sites) if sites else None,
             installed=installed,
+            check_remotes=check_remotes,
         )
     except CwcliError as error:
         emit_axi_error(error)

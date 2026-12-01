@@ -49,7 +49,7 @@ import requests
 from docker.errors import DockerException
 
 from ..utils import bench_labels, bench_sites, config_utils, db_utils
-from . import bench_read, resolvers
+from . import bench_read, git_remotes, resolvers
 from . import docker as core_docker
 from .envelope import Message, Result, Status
 from .errors import CwcliError, ErrorKind
@@ -109,6 +109,11 @@ class BenchInfo:
     # whenever they were not read (not asked, a cache-served read, or a failed exec),
     # so "no remotes" is only ever a real answer.
     app_remotes: dict[str, list[str]] | None = None
+    # The same read, per remote: its name and its URL with credentials masked, and
+    # whether the URL carries inline credentials, when the caller asks
+    # (``inspect(with_git_remotes=True)``); None under the same rules as
+    # ``app_remotes``. See core.git_remotes.
+    git_remotes: list[git_remotes.AppRemote] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -912,13 +917,17 @@ def _to_bench_info(
     )
 
 
-def _with_app_remotes(project_name: str, benches: list[BenchInfo]) -> list[BenchInfo]:
-    """``benches`` with each app's credential-free remote urls; None where the read failed."""
+def _with_app_remotes(
+    project_name: str, benches: list[BenchInfo], *, normalized: bool, masked: bool
+) -> list[BenchInfo]:
+    """``benches`` with each app's credential-free remote urls (``normalized``) and its
+    masked :class:`git_remotes.AppRemote` rows (``masked``), from one read per bench;
+    None where the read failed."""
     from . import apps as core_apps
 
     try:
         container = core_docker.get_frappe_container(project_name)
-        read = [core_apps.app_remotes(container, b.path) for b in benches]
+        read = [git_remotes.remote_lines(container, b.path) for b in benches]
     except (CwcliError, DockerException, requests.RequestException):
         return benches
     return [
@@ -926,12 +935,31 @@ def _with_app_remotes(project_name: str, benches: list[BenchInfo]) -> list[Bench
             b,
             app_remotes=(
                 None
-                if remotes is None
+                if remotes is None or not normalized
                 else {app: [f"https://{k}" for k in keys] for app, keys in sorted(remotes.items())}
             ),
+            git_remotes=None if lines is None or not masked else git_remotes.to_remotes(lines),
         )
-        for b, remotes in zip(benches, read, strict=True)
+        for b, lines, remotes in zip(
+            benches,
+            read,
+            [None if lines is None else core_apps.remote_keys(lines) for lines in read],
+            strict=True,
+        )
     ]
+
+
+def bench_git_remotes(
+    project_name: str, bench_paths: list[str]
+) -> dict[str, list[git_remotes.AppRemote]]:
+    """``bench path -> its app remotes`` (credentials masked) for the human renderer,
+    which reads cache-shaped dicts; a bench whose read failed is absent."""
+    try:
+        container = core_docker.get_frappe_container(project_name)
+        read = {path: git_remotes.read_remotes(container, path) for path in bench_paths}
+    except (CwcliError, DockerException, requests.RequestException):
+        return {}
+    return {path: remotes for path, remotes in read.items() if remotes is not None}
 
 
 def inspect(
@@ -943,6 +971,7 @@ def inspect(
     on_event: OnEvent | None = None,
     bench: str | None = None,
     app_remotes: bool = False,
+    with_git_remotes: bool = False,
 ) -> Result[InspectReport]:
     """The tiered project read, returning the typed (secrets-free) report.
 
@@ -954,7 +983,9 @@ def inspect(
     :func:`inspect_raw` for the byte-identical cache-shaped dicts.
 
     ``app_remotes`` adds one exec per bench reading each app checkout's git
-    remotes into :attr:`BenchInfo.app_remotes`, on a live (non-cache) read only.
+    remotes into :attr:`BenchInfo.app_remotes`, on a live (non-cache) read only;
+    ``with_git_remotes`` fills :attr:`BenchInfo.git_remotes` (each remote's real URL,
+    credentials masked) from the same read.
     """
     raw = inspect_raw(
         project_name,
@@ -991,8 +1022,10 @@ def inspect(
         )
         for position, b in enumerate(raw.data.benches)
     ]
-    if app_remotes and raw.data.served_from != "cache":
-        benches = _with_app_remotes(project_name, benches)
+    if (app_remotes or with_git_remotes) and raw.data.served_from != "cache":
+        benches = _with_app_remotes(
+            project_name, benches, normalized=app_remotes, masked=with_git_remotes
+        )
 
     warnings = list(raw.warnings)
     # Name the remedy when a served list carries app refs it never observed live -
@@ -1009,6 +1042,9 @@ def inspect(
                 f"{project_name} --update' on the agent surface).",
             )
         )
+
+    for b in benches:
+        warnings.extend(git_remotes.warnings_for(b.git_remotes or [], project_name, b.path))
 
     return Result(
         status=raw.status,
