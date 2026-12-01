@@ -94,26 +94,20 @@ jobs:
             exit 0
           fi
           # On a PR, run the matrix ONLY when the diff touches application logic
-          # (src/**), dependencies (pyproject.toml / uv.lock), or the E2E suite
-          # itself (tests/e2e/** - those files ARE the E2E). Everything else
-          # (docs, other CI config, CHANGELOG/ledger, unit fixtures, a pure
-          # rebase with zero delta) is a provable no-logic/no-dep change and is
-          # short-circuited to success. If the diff itself cannot be computed,
-          # fall through to run=true rather than aborting the job.
-          if ! changed="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "Could not compute the base...head diff - defaulting to running the full E2E matrix (fail-safe)."
-            exit 0
-          fi
+          # (src/**), the E2E suite itself (tests/e2e/** - those files ARE the
+          # E2E), or a real dependency change. A version-only release bump
+          # (pyproject.toml, uv.lock and __version__) does not count.
+          # Everything else (docs, other CI config, CHANGELOG/ledger, unit
+          # fixtures, a pure rebase with zero delta) is short-circuited to
+          # success. The script answers run=true on any error (fail-safe);
+          # tests/test_e2e_scope.py pins its decisions.
           echo "Files changed in this PR:"
-          echo "$changed"
-          if printf '%s\n' "$changed" | grep -qE '^(src/|tests/e2e/|pyproject\.toml$|uv\.lock$)'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "Logic/dependency change detected - running the full E2E matrix."
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "No logic/dependency change - short-circuiting the E2E matrix to success."
+          git diff --name-only "$BASE_SHA...$HEAD_SHA" || true
+          if ! decision="$(python3 .github/scripts/e2e_scope.py "$BASE_SHA" "$HEAD_SHA")"; then
+            decision="run=true"
           fi
+          echo "$decision"
+          printf '%s\n' "$decision" | tail -n 1 >> "$GITHUB_OUTPUT"
 
   e2e:
     name: E2E (frappe v${{ matrix.frappe }}, ${{ matrix.group }})
