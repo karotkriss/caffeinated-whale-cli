@@ -1842,7 +1842,7 @@ cwcli restore [OPTIONS] PROJECT_NAME
 | `--mariadb-root-username TEXT` | MariaDB root username (defaults to `root`; prompted interactively when omitted) |
 | `--mariadb-root-password TEXT` | MariaDB root password. When omitted, the password remembered for the instance at `init` is used for the `root` user; with none remembered it is prompted interactively, and a non-TTY without this flag refuses rather than proceeding with an empty password |
 | `--admin-password TEXT` | Set administrator password after restore |
-| `--send` | **P2P Mode:** Share backup with another machine via peer-to-peer transfer |
+| `--send` | **P2P Mode:** Share backup with another machine via peer-to-peer transfer. Pick the backup with `--latest` or `--backup-file`, or from the menu on a TTY |
 | `--receive` | **P2P Mode:** Receive backup from another machine via peer-to-peer transfer |
 | `--ticket TEXT` | The sendme ticket for `--receive`. When supplied, the ticket prompt is skipped; a non-TTY without `--ticket` refuses with a non-zero exit. Obviously malformed or truncated tickets are rejected before the transfer starts |
 | `--no-recache` | **Deprecated no-op:** the missing-apps check now reads app availability live from the bench, so it never re-caches. Kept for backward compatibility |
@@ -1905,7 +1905,8 @@ cwcli restore my-project --site production.localhost --latest --yes \
 ```
 
 > A declined confirmation (interactive `n`, or Ctrl-C), or a non-TTY run without `--yes` at a confirmation, exits non-zero rather than `0`.
-> `--latest` and `--backup-file` are mutually exclusive, and neither applies to `--send`/`--receive` (those modes never reach the backup menu).
+> `--latest` and `--backup-file` are mutually exclusive.
+> They also pick the backup that `--send` shares, but they do not apply to `--receive`, where the ticket names the backup.
 
 
 **Example Session:**
@@ -1949,7 +1950,11 @@ Share backups between machines using peer-to-peer connections (powered by sendme
 # On the source machine
 cwcli restore my-project --send
 
-# Select backup from interactive menu
+# Select backup from interactive menu, or skip the menu:
+#   cwcli restore my-project --site example.localhost --send --latest
+#   cwcli restore my-project --send --backup-file 20251112_105638-example_localhost-database.sql.gz
+# The database is sent with its matching public files, private files, and site config.
+# A non-TTY run needs --latest or --backup-file; without one it refuses with a non-zero exit.
 # Ticket automatically copied to clipboard
 ✓ Transfer ticket copied to clipboard!
 

@@ -251,7 +251,29 @@ def test_mutually_exclusive_flags(running_instance):
         harness.run_cwcli("restore", inst.name, "--latest", "--backup-file", "x.sql.gz").returncode
         != 0
     )
-    assert harness.run_cwcli("restore", inst.name, "--latest", "--send").returncode != 0
+    assert harness.run_cwcli("restore", inst.name, "--latest", "--receive").returncode != 0
+
+
+def test_send_non_tty_without_selector_refuses(running_instance):
+    inst = running_instance
+    # A non-TTY --send with no --latest/--backup-file cannot show the backup menu,
+    # so it refuses (non-zero) naming both selectors instead of hanging.
+    r = harness.run_cwcli("restore", inst.name, "--site", inst.site, "--send")
+    assert r.returncode != 0
+    assert "--latest" in r.stderr and "--backup-file" in r.stderr
+
+
+def test_send_with_an_unmatched_backup_file_refuses(running_instance):
+    inst = running_instance
+    # A real backup must exist, so the refusal is the selector's, not "no backups".
+    r = harness.run_cwcli("backup", inst.name, "--site", inst.site, "-y")
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = harness.run_cwcli(
+        "restore", inst.name, "--send", "--backup-file", "20990101_000000-nope-database.sql.gz"
+    )
+    assert r.returncode != 0
+    assert "No backup matched" in r.stderr
+    assert "sendme ticket" not in r.stdout
 
 
 # --------------------------------------------------------------------------- #

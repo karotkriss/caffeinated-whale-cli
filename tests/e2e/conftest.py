@@ -11,6 +11,7 @@ import os
 import shutil
 import signal
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
@@ -115,7 +116,11 @@ def isolated_home(tmp_path_factory):
     hard isolation rail. Restores the environment on teardown."""
     tmp_home = tmp_path_factory.mktemp("cwe2e-home")
     cwcli_home = tmp_home / ".cwcli"
-    saved = {k: os.environ.get(k) for k in ("HOME", "CWCLI_HOME")}
+    saved = {k: os.environ.get(k) for k in ("HOME", "CWCLI_HOME", "DOCKER_CONFIG")}
+    # Keep Docker's own config (context, CLI plugins) at the real home: the temp HOME
+    # isolates cwcli's footprint only, and Docker Desktop/OrbStack on macOS install
+    # the compose plugin under ~/.docker/cli-plugins, which a bare temp HOME hides.
+    os.environ.setdefault("DOCKER_CONFIG", str(Path.home() / ".docker"))
     os.environ["HOME"] = str(tmp_home)
     os.environ["CWCLI_HOME"] = str(cwcli_home)
     # `cwcli init` bind-mounts $CWCLI_HOME/projects/<name> into the frappe

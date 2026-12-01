@@ -479,7 +479,7 @@ class TestReceivePlan:
 
 
 # --------------------------------------------------------------------------- #
-# receive_preflight - defect 1: a missing/ambiguous site must fail BEFORE the
+# site_preflight - defect 1: a missing/ambiguous site must fail BEFORE the
 # download, not be discovered only when receive_plan runs post-download.
 # --------------------------------------------------------------------------- #
 class TestReceivePreflight:
@@ -493,7 +493,7 @@ class TestReceivePreflight:
         monkeypatch.setattr(core_restore.bench_sites, "read_current_site", lambda *a, **k: None)
 
         with pytest.raises(CwcliError) as e:
-            core_restore.receive_preflight("proj", site=None, bench_path=BENCH_PATH)
+            core_restore.site_preflight("proj", site=None, bench_path=BENCH_PATH)
         assert e.value.code == "site.no_default"
 
     def test_resolves_an_explicit_site_without_a_default_lookup(self, monkeypatch):
@@ -505,7 +505,7 @@ class TestReceivePreflight:
 
         monkeypatch.setattr(core_restore.db_utils, "get_default_site", _boom)
 
-        result = core_restore.receive_preflight("proj", site=SITE, bench_path=BENCH_PATH)
+        result = core_restore.site_preflight("proj", site=SITE, bench_path=BENCH_PATH)
         assert result.status is Status.OK
         assert result.data == SITE
 
@@ -514,7 +514,7 @@ class TestReceivePreflight:
         _patch_common(monkeypatch, c)
         monkeypatch.setattr(core_restore.db_utils, "get_default_site", lambda *a, **k: SITE)
 
-        result = core_restore.receive_preflight("proj", site=None, bench_path=BENCH_PATH)
+        result = core_restore.site_preflight("proj", site=None, bench_path=BENCH_PATH)
         assert result.status is Status.OK
         assert result.data == SITE
         assert any(w.code == "default_site.resolved" for w in result.warnings)

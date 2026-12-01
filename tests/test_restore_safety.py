@@ -502,7 +502,7 @@ class TestTicketShapePreflight:
 
 class TestReceiveSitePreflight:
     """Defect 1: a missing/ambiguous default site must fail in milliseconds,
-    BEFORE the sendme download - the site preflight (``core.receive_preflight``)
+    BEFORE the sendme download - the site preflight (``core.site_preflight``)
     runs ahead of the download, so this is no longer discovered only once
     ``receive_plan`` runs post-download against a multi-GiB transfer."""
 
