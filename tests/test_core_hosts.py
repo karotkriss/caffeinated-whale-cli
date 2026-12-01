@@ -310,6 +310,7 @@ class TestSshArgv:
         with pytest.raises(CwcliError):
             t.argv(self._rec(user="-oProxyCommand=x"))
 
+    @pytest.mark.slow_budget
     def test_a_stream_ended_from_another_thread_is_closed_by_its_reader(self):
         """Closing the pipe from another thread frees its descriptor while the reader
         still selects on it, and a new pipe or socket can take that number; cancel only
@@ -332,6 +333,7 @@ class TestSshArgv:
         finally:
             channel.close()
 
+    @pytest.mark.slow_budget
     def test_a_failed_ssh_is_classified_from_its_own_stderr_through_a_real_pipe(self):
         """A regression the fakes could not see: the channel's stderr was read AFTER the
         channel was closed, so every ssh failure read as a message-less ``unreachable``

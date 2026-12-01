@@ -20,6 +20,9 @@ import pytest
 from caffeinated_whale_cli.core import community, integrations
 from caffeinated_whale_cli.core.errors import CwcliError, ErrorKind
 
+# Most tests here start a fresh Python interpreter (see tests/conftest.py).
+pytestmark = pytest.mark.slow_budget
+
 PYPROJECT = """\
 [project]
 name = "cwcli-integration-{iid}"

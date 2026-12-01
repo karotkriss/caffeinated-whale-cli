@@ -25,6 +25,9 @@ from caffeinated_whale_cli.core import bench_read
 from caffeinated_whale_cli.core import inspect as core_inspect
 from caffeinated_whale_cli.utils import config_utils
 
+# Every test here starts a fresh Python interpreter (see tests/conftest.py).
+pytestmark = pytest.mark.slow_budget
+
 FAKE_FRAPPE = """\
 import json, os
 

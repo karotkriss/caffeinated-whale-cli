@@ -462,6 +462,7 @@ def _start_daemon(network: str, *args: str) -> tuple[subprocess.Popen, int]:
     return proc, port
 
 
+@pytest.mark.slow_budget
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGPIPE is POSIX-only")
 def test_a_browser_dropping_its_stream_does_not_kill_the_foreground_daemon(home):
     """``main.cli`` resets SIGPIPE to SIG_DFL for ``cwcli ls | head``; in the
@@ -495,6 +496,7 @@ def test_a_browser_dropping_its_stream_does_not_kill_the_foreground_daemon(home)
         proc.wait(5)
 
 
+@pytest.mark.slow_budget
 @pytest.mark.skipif(sys.platform == "win32", reason="terminate() is a hard kill on Windows")
 def test_a_catalog_scan_in_flight_does_not_hold_the_stopping_daemon_open(home, tmp_path):
     """The startup catalog scan fetches every marketplace logo on a worker pool. A

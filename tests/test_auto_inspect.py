@@ -61,11 +61,13 @@ def _dead_pid() -> int:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow_budget
 def test_pid_alive_reports_true_for_a_live_process(live_process):
     """A live process reports alive."""
     assert auto_inspect._pid_alive(live_process.pid) is True
 
 
+@pytest.mark.slow_budget
 def test_pid_alive_reports_false_for_a_dead_process():
     """An exited process reports not-alive (on Windows the old probe said alive)."""
     assert auto_inspect._pid_alive(_dead_pid()) is False
@@ -76,6 +78,7 @@ def test_pid_alive_reports_false_for_a_pid_that_never_existed():
     assert auto_inspect._pid_alive(999999) is False
 
 
+@pytest.mark.slow_budget
 def test_pid_alive_leaves_the_process_it_probes_running(live_process):
     """Probing liveness is a read - the process must still be there afterwards."""
     assert auto_inspect._pid_alive(live_process.pid) is True
@@ -85,6 +88,7 @@ def test_pid_alive_leaves_the_process_it_probes_running(live_process):
         live_process.wait(timeout=1)
 
 
+@pytest.mark.slow_budget
 def test_is_running_reports_a_live_daemon_and_leaves_it_running(isolated_run_dir, live_process):
     """is_running() is a read - the daemon survives being asked about, repeatedly."""
     auto_inspect.PID_FILE.write_text(str(live_process.pid))
@@ -96,6 +100,7 @@ def test_is_running_reports_a_live_daemon_and_leaves_it_running(isolated_run_dir
         live_process.wait(timeout=1)
 
 
+@pytest.mark.slow_budget
 def test_is_running_is_false_and_clears_the_pid_file_when_stale(isolated_run_dir):
     """A PID file left by a dead daemon reports not-running and is removed.
 
@@ -267,6 +272,7 @@ def _plant_stdlib_shadow(tmp_path):
     return planted, hijacked
 
 
+@pytest.mark.slow_budget
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX flock")
 def test_daemon_outlives_the_command_without_holding_its_descriptors(tmp_path):
     """The daemon must not keep anything the enabling command had open. A shell
@@ -334,6 +340,7 @@ def test_daemon_outlives_the_command_without_holding_its_descriptors(tmp_path):
             pass
 
 
+@pytest.mark.slow_budget
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX fork path")
 def test_start_daemon_refuses_when_already_running(isolated_run_dir, live_process):
     """Starting a second daemon over a live one is refused."""
@@ -445,6 +452,7 @@ def test_write_pid_file_records_the_creation_time_identity(isolated_run_dir):
     assert auto_inspect.is_running() is True
 
 
+@pytest.mark.slow_budget
 def test_is_running_is_false_when_a_live_pid_has_a_mismatched_identity(
     isolated_run_dir, live_process, monkeypatch
 ):

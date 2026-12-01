@@ -13,6 +13,9 @@ import pytest
 
 from caffeinated_whale_cli.core import init, version
 
+# Every test here starts a fresh Python interpreter (see tests/conftest.py).
+pytestmark = pytest.mark.slow_budget
+
 
 def _run(home, *code_or_args, module=False):
     env = dict(os.environ, CWCLI_HOME=str(home), CWCLI_NO_UPDATE_CHECK="1")

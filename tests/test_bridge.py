@@ -611,6 +611,7 @@ class TestTheRealExchange:
         assert found == {"port": daemon.port, "token": TOKEN} and error is None
 
 
+@pytest.mark.slow_budget
 def test_the_bridge_imports_only_the_stdlib_and_the_package_init():
     """One channel per request means one interpreter start per request: the bridge
     must never pull the command layer (typer, rich, docker) into the process."""
