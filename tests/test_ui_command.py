@@ -42,7 +42,7 @@ def _ui_private_subprocess(monkeypatch):
 
 
 @pytest.fixture
-def home(monkeypatch, tmp_path):
+def home(monkeypatch, tmp_path, real_process_start_time):
     monkeypatch.setenv("CWCLI_HOME", str(tmp_path / ".cwcli"))
     monkeypatch.delenv("CWCLI_SERVE_TOKEN", raising=False)
     return tmp_path / ".cwcli"

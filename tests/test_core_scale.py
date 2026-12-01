@@ -17,7 +17,6 @@ from types import SimpleNamespace
 import pytest
 
 from caffeinated_whale_cli.core import app_deps
-
 from caffeinated_whale_cli.core import scale as core_scale
 from caffeinated_whale_cli.core.envelope import Status
 from caffeinated_whale_cli.core.errors import CwcliError, ErrorKind
@@ -133,7 +132,9 @@ def wiring(monkeypatch, tmp_path):
         recreate_rc=0,
         port_check_calls=[],
         ports_in_use=frozenset(),
+        image_runtimes=set(),
     )
+    monkeypatch.setattr(core_scale, "_image_runtimes", lambda _c: state.image_runtimes)
 
     def fake_check_ports_in_use(ports, host="0.0.0.0", verbose=False):
         state.port_check_calls.append(list(ports))
@@ -160,7 +161,7 @@ def wiring(monkeypatch, tmp_path):
     monkeypatch.setattr(core_scale.subprocess, "run", fake_subprocess_run)
     monkeypatch.setattr(core_scale, "_wait_for_frappe_running", lambda *a, **k: True)
 
-    def fake_align(container, *, chown_home=False, bench_paths=()):
+    def fake_align(container, *, chown_home=False, bench_paths=(), uid_override=None):
         state.align_calls.append(chown_home)
         return (True, None)
 
@@ -184,8 +185,11 @@ def wiring(monkeypatch, tmp_path):
     monkeypatch.setattr(core_scale, "_install_pyenv_python", fake_pyenv)
     monkeypatch.setattr(core_scale, "_install_nvm_node", fake_nvm)
 
-    def fake_start(project, *, bench_path=None, restart=False):
+    state.start_restores = []
+
+    def fake_start(project, *, bench_path=None, restart=False, restore_leftover=True):
         state.start_calls.append((bench_path, restart))
+        state.start_restores.append(restore_leftover)
         return SimpleNamespace(status=Status.OK, data=None, warnings=[])
 
     monkeypatch.setattr(core_scale.core_start, "start", fake_start)
@@ -455,14 +459,265 @@ def test_v16_working_interpreter_skips_repair(wiring):
             f"/workspace/bench{i}": {"webserver_port": 8000 + i, "socketio_port": 9000 + i}
             for i in range(7)
         },
-        # nothing broken -> no repair, no align, no installers
+        # nothing broken -> no repair, no installers
     )
 
     result = core_scale.scale("proj", consent=True)
     assert result.data.toolchain_repaired == []
     assert wiring.pyenv_calls == []
     assert wiring.nvm_calls == []
+    # The recreated container is always re-aligned before anything runs in it.
+    assert wiring.align_calls == [True]
+
+
+class RuntimeContainer(FakeContainer):
+    """A container holding runtimes the image does not bake: the bench's interpreter
+    breaks on recreation and works again once the carried archive is extracted."""
+
+    def __init__(self, *, runtimes, tar_rc=0, untar_rc=0, leftover=None, **kwargs):
+        super().__init__(**kwargs)
+        self.runtimes = runtimes
+        self.tar_rc = tar_rc
+        self.untar_rc = untar_rc
+        self.leftover = leftover
+        self.calls = []
+
+    def exec_run(self, cmd, workdir=None, environment=None, user=None):
+        self.calls.append(list(cmd))
+        if cmd[0] == "sh" and "test -f" in cmd[2]:
+            return (0, b"present\n" if cmd[-1] == self.leftover else b"")
+        if cmd[:2] == ["rm", "-f"] and cmd[2] == self.leftover:
+            self.leftover = None
+        if cmd[0] == "sh" and cmd[2] == core_scale._LIST_RUNTIMES:
+            return (0, "\n".join(self.runtimes).encode())
+        if cmd[0] == "tar" and "-cf" in cmd:
+            # The recreation that follows wipes /home/frappe back to the image.
+            self.broken = set(self.configs)
+            return (self.tar_rc, b"tar: out of space" if self.tar_rc else b"")
+        if cmd[0] == "tar" and "-xf" in cmd:
+            if self.untar_rc:
+                return (self.untar_rc, b"tar: No space left on device")
+            self.broken = set()
+            return (0, b"")
+        return super().exec_run(cmd, workdir, environment, user)
+
+
+def _one_v14_bench(wiring, **kwargs):
+    wiring.write_compose("proj", _compose())
+    wiring.benches = [_bench("/workspace/bench0")]
+    wiring.image_runtimes = {".pyenv/versions/3.14.10"}
+    wiring.container = RuntimeContainer(
+        configs={"/workspace/bench0": {"webserver_port": 8000, "socketio_port": 9000}},
+        majors={"/workspace/bench0": 14},
+        runtimes=[
+            ".pyenv/versions/3.10.22",
+            ".pyenv/versions/3.14.10",
+            ".nvm/versions/node/v16.20.2",
+        ],
+        **kwargs,
+    )
+
+
+def test_scale_carries_runtimes_the_image_does_not_bake(wiring):
+    _one_v14_bench(wiring)
+
+    result = core_scale.scale("proj", to=7, consent=True)
+
+    archive = "/workspace/.cwcli-scale-runtimes.tar"
+    calls = wiring.container.calls
+    tar_out = ["tar", "-C", "/home/frappe", "-cf", archive, "--"]
+    tar_out += [".nvm/versions/node/v16.20.2", ".pyenv/versions/3.10.22"]
+    assert tar_out in calls
+    restore = ["tar", "-C", "/home/frappe", "--skip-old-files", "-xf", archive]
+    assert restore in calls
+    # Restored after the recreation, and the archive is removed afterwards.
+    assert calls.index(restore) < calls.index(["rm", "-f", archive])
+    assert len(wiring.recreate_calls) == 1
+    # The exact runtimes came back, so nothing is compiled or downloaded again.
+    assert result.data.toolchain_repaired == []
+    assert wiring.pyenv_calls == []
+    assert wiring.nvm_calls == []
+    assert result.warnings == [] or all(w.code == "scale.memory_ceiling" for w in result.warnings)
+
+
+def test_failed_recreate_keeps_and_names_the_archive_when_the_old_container_is_gone(wiring):
+    from docker.errors import NotFound
+
+    _one_v14_bench(wiring)
+    wiring.recreate_rc = 1
+    container = wiring.container
+    real_exec = container.exec_run
+
+    def exec_run(cmd, *args, **kwargs):
+        # compose removed the old container before its start failed
+        if cmd[:2] == ["rm", "-f"]:
+            raise NotFound("No such container")
+        return real_exec(cmd, *args, **kwargs)
+
+    container.exec_run = exec_run
+
+    with pytest.raises(CwcliError) as exc:
+        core_scale.scale("proj", to=7, consent=True)
+
+    assert exc.value.code == "compose.recreate_failed"
+    assert exc.value.detail == {"output": "err"}
+    assert "/workspace/.cwcli-scale-runtimes.tar" in exc.value.hint
+
+
+def test_failed_recreate_removes_the_archive_while_the_old_container_still_has_the_runtimes(
+    wiring,
+):
+    _one_v14_bench(wiring)
+    wiring.recreate_rc = 1
+
+    with pytest.raises(CwcliError) as exc:
+        core_scale.scale("proj", to=7, consent=True)
+
+    assert exc.value.code == "compose.recreate_failed"
+    assert exc.value.hint is None
+    assert ["rm", "-f", "/workspace/.cwcli-scale-runtimes.tar"] in wiring.container.calls
+
+
+def test_runtime_listing_that_cannot_reach_docker_degrades_to_the_fallback(wiring):
+    from docker.errors import APIError
+
+    _one_v14_bench(wiring)
+    container = wiring.container
+    real_exec = container.exec_run
+
+    def exec_run(cmd, *args, **kwargs):
+        if cmd[0] == "sh" and cmd[2] == core_scale._LIST_RUNTIMES:
+            raise APIError("daemon hiccup")
+        return real_exec(cmd, *args, **kwargs)
+
+    container.exec_run = exec_run
+
+    result = core_scale.scale("proj", to=7, consent=True)
+
+    assert "scale.runtimes_not_carried" in {w.code for w in result.warnings}
+    assert len(wiring.recreate_calls) == 1
+    assert len(wiring.start_calls) == 1
+
+
+def test_no_op_scale_restores_runtimes_a_failed_scale_left_behind(wiring):
+    archive = "/workspace/.cwcli-scale-runtimes.tar"
+    _one_v14_bench(wiring, leftover=archive)
+    wiring.container.broken = {"/workspace/bench0"}
+
+    result = core_scale.scale("proj", consent=True)
+
+    calls = wiring.container.calls
+    restore = ["tar", "-C", "/home/frappe", "--skip-old-files", "-xf", archive]
+    assert wiring.recreate_calls == []
+    assert wiring.align_calls == [True]
+    assert calls.index(restore) < calls.index(["rm", "-f", archive])
+    assert wiring.container.leftover is None
+    assert wiring.container.broken == set()
+    assert wiring.pyenv_calls == []
+    assert result.data.toolchain_repaired == []
+
+
+def test_leftover_archive_that_cannot_be_extracted_is_kept_and_repaired(wiring):
+    archive = "/workspace/.cwcli-scale-runtimes.tar"
+    _one_v14_bench(wiring, leftover=archive, untar_rc=2)
+    wiring.container.broken = {"/workspace/bench0"}
+
+    result = core_scale.scale("proj", consent=True)
+
+    assert wiring.container.leftover == archive
+    assert wiring.pyenv_calls == ["3.10"]
+    assert result.data.toolchain_repaired == ["/workspace/bench0"]
+
+
+def test_scale_without_a_leftover_archive_does_not_restore(wiring):
+    _one_v14_bench(wiring)
+
+    core_scale.scale("proj", consent=True)
+
+    assert not any("-xf" in c for c in wiring.container.calls)
     assert wiring.align_calls == []
+
+
+def test_container_not_running_hint_names_the_retries_that_restore(wiring, monkeypatch):
+    _one_v14_bench(wiring)
+    monkeypatch.setattr(core_scale, "_wait_for_frappe_running", lambda *a, **k: False)
+
+    with pytest.raises(CwcliError) as exc:
+        core_scale.scale("proj", to=7, consent=True)
+
+    assert exc.value.code == "scale.container_not_running"
+    assert "/workspace/.cwcli-scale-runtimes.tar" in exc.value.hint
+    assert "'cwcli scale proj'" in exc.value.hint and "'cwcli start proj'" in exc.value.hint
+
+
+def test_failed_extraction_keeps_the_only_copy_of_the_runtimes(wiring):
+    _one_v14_bench(wiring, untar_rc=2)
+
+    result = core_scale.scale("proj", to=7, consent=True)
+
+    archive = "/workspace/.cwcli-scale-runtimes.tar"
+    assert ["rm", "-f", archive] not in wiring.container.calls
+    not_restored = [w for w in result.warnings if w.code == "scale.runtimes_not_restored"]
+    assert len(not_restored) == 1 and f"kept at {archive}" in not_restored[0].text
+    assert wiring.pyenv_calls == ["3.10"]
+    # The relaunch must not retry the restore, or the warning above could turn false.
+    assert wiring.start_restores == [False]
+
+
+def test_expanding_scale_refuses_while_a_kept_archive_could_not_be_restored(wiring):
+    archive = "/workspace/.cwcli-scale-runtimes.tar"
+    _one_v14_bench(wiring, leftover=archive, untar_rc=2)
+    wiring.container.broken = {"/workspace/bench0"}
+
+    with pytest.raises(CwcliError) as exc:
+        core_scale.scale("proj", to=7, consent=True)
+
+    assert exc.value.code == "scale.runtimes_archive_kept"
+    assert archive in exc.value.message
+    assert f"remove {archive}" in exc.value.hint and "'cwcli status proj'" in exc.value.hint
+    assert wiring.container.leftover == archive
+    assert wiring.recreate_calls == []
+    assert not any("-cf" in c for c in wiring.container.calls)
+
+
+def test_carry_never_overwrites_or_deletes_an_existing_archive(wiring):
+    archive = "/workspace/.cwcli-scale-runtimes.tar"
+    _one_v14_bench(wiring, leftover=archive)
+    warnings = []
+
+    carried = core_scale._carry_out_runtimes(
+        wiring.container, ["/workspace/bench0"], None, warnings
+    )
+
+    assert carried is None
+    assert wiring.container.leftover == archive
+    assert not any(c[:1] == ["tar"] or c[:2] == ["rm", "-f"] for c in wiring.container.calls)
+    assert [w.code for w in warnings] == ["scale.runtimes_not_carried"]
+
+
+def test_runtime_listing_succeeds_when_one_runtime_root_is_empty(tmp_path):
+    import subprocess
+
+    (tmp_path / ".pyenv" / "versions" / "3.10.22").mkdir(parents=True)
+    (tmp_path / ".nvm" / "versions" / "node").mkdir(parents=True)
+    script = core_scale._LIST_RUNTIMES.replace(core_scale._RUNTIME_HOME, str(tmp_path), 1)
+
+    done = subprocess.run(["sh", "-c", script], capture_output=True)
+
+    assert done.returncode == 0
+    assert core_scale._list_runtimes(done.stdout) == {".pyenv/versions/3.10.22"}
+
+
+def test_scale_falls_back_to_reinstalling_when_runtimes_cannot_be_carried(wiring):
+    _one_v14_bench(wiring, tar_rc=2)
+
+    result = core_scale.scale("proj", to=7, consent=True)
+
+    assert "scale.runtimes_not_carried" in {w.code for w in result.warnings}
+    assert not any("-xf" in c for c in wiring.container.calls)
+    assert wiring.pyenv_calls == ["3.10"]
+    assert wiring.nvm_calls == ["16"]
+    assert result.data.toolchain_repaired == ["/workspace/bench0"]
 
 
 # ------------------------------------------------------------------ preconditions

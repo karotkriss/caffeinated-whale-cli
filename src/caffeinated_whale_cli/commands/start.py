@@ -8,7 +8,7 @@ from ..core import start as core_start
 from ..core.docker import get_project_containers
 from ..core.envelope import Status
 from ..core.errors import CwcliError, ErrorKind
-from ..core.start import StartOutcome
+from ..core.start import StartOutcome, StartStepStart
 from ..utils.completion_utils import complete_project_names
 from ..utils.console import console, stderr_console
 from ..utils.docker_utils import handle_docker_errors
@@ -314,24 +314,19 @@ def _start_project(
         )
 
     try:
-        result = core_start.start(project_name, bench_path=resolved_path, restart=restart)
+        result = core_start.start(
+            project_name,
+            bench_path=resolved_path,
+            restart=restart,
+            on_event=_narrate_runtimes(status, project_name),
+        )
     except CwcliError as e:
         return _handle_start_project_error(e, project_name)
 
     # Same unconditional warning list as _run_start: a web-readiness timeout must
     # be visible here too, since restart's whole-stack path and the auto-start
     # path (ensure_containers_running) both funnel through this helper.
-    for warning in result.warnings:
-        if warning.code in (
-            "start.uid_align_failed",
-            "bench.default_used",
-            "start.web_not_ready",
-            "start.no_host_port",
-            "start.network_recreated",
-        ):
-            stderr_console.print(f"[yellow]Warning: {warning.text}[/yellow]")
-        elif verbose:
-            stderr_console.print(f"[dim]{warning.text}[/dim]")
+    _render_start_warnings(result.warnings, verbose)
 
     outcome = result.data
     if outcome is None:  # pragma: no cover - a resolved path never yields a choice
@@ -339,6 +334,40 @@ def _start_project(
     if verbose:
         stderr_console.print(f"[dim]VERBOSE: bench start logging to {outcome.log_path}[/dim]")
     return outcome.log_path
+
+
+_ALWAYS_SHOWN_WARNINGS = (
+    "start.uid_align_failed",
+    "bench.default_used",
+    "start.web_not_ready",
+    "start.no_host_port",
+    "start.network_recreated",
+)
+
+
+def _render_start_warnings(warnings, verbose: bool) -> None:
+    """Render a start's warnings: the bench-affecting ones (and every ``scale.*``
+    one, from restoring the runtimes a failed scale left) always, the rest on -v."""
+    for warning in warnings:
+        if warning.code in _ALWAYS_SHOWN_WARNINGS or warning.code.startswith("scale."):
+            stderr_console.print(f"[yellow]Warning: {warning.text}[/yellow]")
+        elif verbose:
+            stderr_console.print(f"[dim]{warning.text}[/dim]")
+
+
+def _narrate_runtimes(status, project_name: str):
+    """Show the core's ``runtimes`` steps (a restore or a reinstall can take minutes)
+    on the spinner, then hand it back to the plain start message."""
+
+    def narrate(event) -> None:
+        if status is None or event.phase != "runtimes":
+            return
+        if isinstance(event, StartStepStart):
+            status.update(f"[bold green]{event.message}...[/bold green]")
+        else:
+            status.update(f"[bold green]Starting '{project_name}'...[/bold green]")
+
+    return narrate
 
 
 def _handle_start_project_error(e: CwcliError, project_name: str):
@@ -501,9 +530,13 @@ def _run_start(
         try:
             with stderr_console.status(
                 f"[bold green]Starting '{name}'...[/bold green]", spinner="dots"
-            ):
+            ) as status:
                 result = core_start.start(
-                    name, bench=bench_selector, bench_path=override, autorestart=autorestart
+                    name,
+                    bench=bench_selector,
+                    bench_path=override,
+                    autorestart=autorestart,
+                    on_event=_narrate_runtimes(status, name),
                 )
         except CwcliError as e:
             if e.code == "frappe.not_found":
@@ -530,17 +563,7 @@ def _run_start(
     # open.py/restore.py/unlock.py precedent for bench.default_used, and the
     # init.uid_align_failed precedent for the uid remap failure): both signal the
     # bench workspace may not behave as expected, not just verbose diagnostics.
-    for warning in result.warnings:
-        if warning.code in (
-            "start.uid_align_failed",
-            "bench.default_used",
-            "start.web_not_ready",
-            "start.no_host_port",
-            "start.network_recreated",
-        ):
-            stderr_console.print(f"[yellow]Warning: {warning.text}[/yellow]")
-        elif verbose:
-            stderr_console.print(f"[dim]{warning.text}[/dim]")
+    _render_start_warnings(result.warnings, verbose)
     return result.data
 
 

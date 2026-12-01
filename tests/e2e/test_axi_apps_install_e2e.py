@@ -138,13 +138,22 @@ def test_axi_apps_install_permitted_then_refused_on_rerun(running_instance):
         restored = True
     finally:
         if not restored:
-            # Best-effort cleanup that never masks the real assertion failure.
-            if _APP in _installed_apps(inst):
-                harness.run_cwcli(
-                    "apps", "uninstall", inst.name, "--app", _APP, "--site", inst.site, "--yes"
-                )
-            _remove_app_source(inst, required=False)
-            harness.run_cwcli("axi", "restart", inst.name, "--process", "web")
+            # Best-effort cleanup that never masks the real assertion failure. A
+            # half-installed app makes the site read itself fail, so that counts as
+            # installed and the source is removed regardless: left in apps.txt, it
+            # breaks every later test on the shared bench.
+            try:
+                installed = _APP in _installed_apps(inst)
+            except (AssertionError, IndexError, json.JSONDecodeError):
+                installed = True
+            try:
+                if installed:
+                    harness.run_cwcli(
+                        "apps", "uninstall", inst.name, "--app", _APP, "--site", inst.site, "--yes"
+                    )
+            finally:
+                _remove_app_source(inst, required=False)
+                harness.run_cwcli("axi", "restart", inst.name, "--process", "web")
 
 
 def test_axi_apps_install_refuses_the_git_url_spelling_of_an_installed_app(running_instance):

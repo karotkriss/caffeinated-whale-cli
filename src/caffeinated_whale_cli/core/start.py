@@ -152,6 +152,7 @@ def start(
     restart: bool = False,
     autorestart: bool = True,
     uid_override: int | None = None,
+    restore_leftover: bool = True,
     on_event: OnEvent | None = None,
 ) -> Result[StartOutcome]:
     """Start a project's containers and its bench. See module docstring.
@@ -175,6 +176,10 @@ def start(
     commands never pass it and never persist it - a start with no override falls
     back to the host uid / the root-host default / the shared service uid exactly
     as before.
+
+    ``restore_leftover`` restores a runtimes archive a failed ``cwcli scale`` left
+    beside the bench; ``core.scale`` passes False when it relaunches the benches it
+    has just restored itself.
     """
     warnings: list[Message] = []
     emit = on_event or _noop
@@ -223,6 +228,7 @@ def start(
             restart=restart,
             autorestart=autorestart,
             uid_override=uid_override,
+            restore_leftover=restore_leftover,
             emit=emit,
         )
     except (APIError, CwcliError):
@@ -270,6 +276,7 @@ def _start_bench(
     restart: bool,
     autorestart: bool,
     uid_override: int | None,
+    restore_leftover: bool,
     emit: OnEvent,
 ) -> Result[StartOutcome]:
     """Steps 3-6 of :func:`start`, against a frappe container that is running."""
@@ -315,6 +322,23 @@ def _start_bench(
     if remap_err:
         warnings.append(Message("start.uid_align_failed", remap_err))
     emit(StartStepEnd(phase="ownership", status="warning" if remap_err else "ok"))
+
+    if restore_leftover:
+        from .scale import restore_leftover_runtimes
+
+        narrated: list[str] = []
+
+        def narrate(event) -> None:
+            if narrated:
+                emit(StartStepEnd(phase="runtimes"))
+            narrated.append(event.message)
+            emit(StartStepStart(phase="runtimes", message=event.message))
+
+        restore_leftover_runtimes(
+            frappe_container, [resolved_path], narrate, warnings, uid_override=uid_override
+        )
+        if narrated:
+            emit(StartStepEnd(phase="runtimes"))
 
     # Persistent credential bridge (opt-in): wire this instance in on every launch
     # - the same cheap per-launch fixup slot as the uid re-align above, so a

@@ -36,7 +36,7 @@ That repair is narrowed to the specific paths a first provision writes (`_CHOWN_
 The writable-path repair is required when the uid changes because every later login shell runs `pyenv rehash` and must be able to rewrite the existing shims.
 This re-alignment happens before supervisord writes its per-process logs to the host-owned bench.
 A whole-stack restart already routes through `core.start`, and `run`/`apps` are out of scope by that same precedent.
-`core.scale` has one additional conditional caller for old-major toolchain repair after a container recreation; `references/scale.md` owns that specialized path.
+`core.scale` also calls it with `chown_home=True` after its container recreation and in `restore_leftover_runtimes` (also reached from `core.start`), before restoring the carried runtimes; `references/scale.md` owns that specialized path.
 All callers share identity no-op fast paths: a platform without `os.getuid` skips the container probes entirely, while a capable host uses `_read_frappe_id` to read the container's current `id -u`/`id -g frappe` and skips the account remap when the ids match.
 When `chown_home=True`, the narrowed provisioning-path ownership repair still runs even if the ids already match.
 Neither case emits a warning.
@@ -57,7 +57,7 @@ An interrupt after the host SIGSTOP but before Docker starts the exec can leave 
 This does not make an individual `chown` atomic or protect against the container or host dying mid-chain.
 A PID 1 that dies after a completed identity edit boots remapped on the next start, whose `frappe.exited` hint says exactly that.
 Pinned by `tests/test_core_docker.py::test_every_reown_runs_before_the_identity_edit`, `test_an_identity_change_runs_with_pid1_frozen`, `test_the_remap_script_thaws_pid1_itself_after_the_chain`, `test_a_pre_exec_interrupt_leaves_pid1_for_the_next_start_to_thaw`, and `test_pid1_is_thawed_even_when_the_remap_exec_fails`, plus the start recovery tests in `tests/test_core_start.py` and the real-Docker `tests/e2e/test_start_stop_container_lifecycle_e2e.py` remap tests.
-All three callers pass their resolved path(s): `init_bench` (`[bench_full_path]`, computed before the align call), `core.start` (`[resolved_path]`, so align now runs AFTER bench resolution rather than before), and `core.scale`'s `_repair_toolchains` (its `bench_paths`).
+All three callers pass their resolved path(s): `init_bench` (`[bench_full_path]`, computed before the align call), `core.start` (`[resolved_path]`, so align now runs AFTER bench resolution rather than before), and `core.scale` after its recreation and in `restore_leftover_runtimes` (its `bench_paths`).
 Guarded by `tests/test_core_docker.py` (the armed-recovery reown assertion plus the matching-owner/absent-dir/normal-box negatives plus the symlinked-app-source cases) and real-Docker E2E `tests/e2e/test_shared_workspace_reown_e2e.py`.
 
 Best-effort, never a hard failure: `align_container_user_to_host` returns `(remapped, failure)`, never raises.

@@ -230,6 +230,17 @@ def test_uid_change_never_uses_usermod(host_1001):
     assert "usermod" not in c.remap_scripts[0]
 
 
+def _host_sed_is_gnu() -> bool:
+    try:
+        out = subprocess.run(["sed", "--version"], capture_output=True, text=True)
+    except OSError:
+        return False
+    return out.returncode == 0 and "GNU" in out.stdout
+
+
+# The edit runs inside the Debian frappe container, so only GNU sed is a faithful
+# oracle; BSD sed (macOS) parses `sed -i '<expr>'` as a backup suffix and fails.
+@pytest.mark.skipif(not _host_sed_is_gnu(), reason="needs GNU sed, as in the frappe container")
 def test_sed_uid_edit_matches_real_usermod_output():
     """The sed replacement must produce the exact /etc/passwd row `usermod -u`
     would have (verified against a real `usermod` run): only the uid field

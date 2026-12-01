@@ -251,6 +251,30 @@ def _no_real_boot_unit_repair(request, monkeypatch):
         )
 
 
+@pytest.fixture
+def real_process_start_time(monkeypatch):
+    """Keep ``daemon_identity.process_start_time`` on the REAL ``subprocess``.
+
+    Without ``/proc`` (macOS) it reads ``ps`` through ``subprocess.run``, so a test
+    that fakes ``subprocess.run``/``Popen`` for the command under test would hand
+    the identity read to that fake too (wrong answers, or infinite recursion when
+    the fake itself writes a pid file).
+    """
+    import subprocess
+
+    from caffeinated_whale_cli.utils import daemon_identity
+
+    run, popen, start_time = subprocess.run, subprocess.Popen, daemon_identity.process_start_time
+
+    def real_start_time(pid: int) -> str | None:
+        with monkeypatch.context() as m:
+            m.setattr(subprocess, "run", run)
+            m.setattr(subprocess, "Popen", popen)
+            return start_time(pid)
+
+    monkeypatch.setattr(daemon_identity, "process_start_time", real_start_time)
+
+
 def pytest_collection_finish(session):
     # session.items is post-deselection, so the last nodeid per file is one that
     # will actually run.

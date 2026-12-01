@@ -17,9 +17,10 @@ instance:
   bench past the old six-port ceiling would be reachable from the host;
 - a second ``scale --to 8`` is a clean idempotent no-op (``expanded: false``).
 
-Port-map/DB-safety is version-agnostic, so this runs once on the v16 leg (the
-``v16_only`` precedent from ``test_workspace_persistence_e2e``) and reuses the
-shared session instance - no extra ``init`` cost.
+Port-map/DB-safety is version-agnostic, so those run once on the v16 leg (the
+``v16_only`` precedent from ``test_workspace_persistence_e2e``) and reuse the
+shared session instance - no extra ``init`` cost. The runtime-carry proof runs on the
+v14 leg instead, whose bench uses runtimes the image does not bake.
 """
 
 from __future__ import annotations
@@ -141,3 +142,42 @@ def test_axi_scale_emits_toon_and_is_idempotent(running_instance):
     out = harness.strip_ansi(result.stdout)
     assert "expanded: false" in out, out
     assert "port_map" in out, out
+
+
+v14_only = pytest.mark.skipif(
+    harness.FRAPPE_MAJOR != 14,
+    reason="only v14's Python and Node are installed at bench creation, not baked in the image",
+)
+
+
+@v14_only
+def test_scale_keeps_an_older_major_bench_working(running_instance):
+    """Recreating the frappe container reverts /home/frappe to the image, which used
+    to drop the pyenv Python 3.10 and nvm Node 16 a v14 bench was created with. Scale
+    must carry those exact runtimes across, so the bench keeps its interpreter
+    without a re-install, and still serves."""
+    inst = running_instance
+    venv_python = f"{harness.DEFAULT_BENCH_PATH}/env/bin/python"
+    code, version_before = harness.exec_in_frappe(inst.name, f"{venv_python} --version")
+    assert code == 0, version_before
+    frappe_before = harness.frappe_container_id(inst.name)
+
+    result = harness.run_cwcli("axi", "scale", inst.name, "--to", "7", "--yes", timeout=900)
+    assert result.returncode == 0, result.stdout + result.stderr
+    out = harness.strip_ansi(result.stdout)
+    assert "expanded: true" in out, out
+    # Carried, not re-installed: nothing was compiled or downloaded again.
+    assert "toolchain_repaired[0]" in out, out
+    assert harness.frappe_container_id(inst.name) != frappe_before, "frappe was not recreated"
+
+    code, version_after = harness.exec_in_frappe(inst.name, f"{venv_python} --version")
+    assert code == 0, version_after
+    assert version_after == version_before
+    code, nodes = harness.exec_in_frappe(inst.name, "ls ~/.nvm/versions/node")
+    assert "v16." in nodes, nodes
+    code, leftover = harness.exec_in_frappe(inst.name, "ls -a /workspace")
+    assert ".cwcli-scale-runtimes.tar" not in leftover, leftover
+
+    _wait_web_ready(inst.name)
+    st = harness.run_cwcli("status", inst.name)
+    assert harness.strip_ansi(st.stdout).strip() == "running", st.stdout + st.stderr

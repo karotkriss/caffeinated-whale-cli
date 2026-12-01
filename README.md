@@ -771,8 +771,9 @@ Because each bench is assigned its own web/socketio port by bench's own port all
 `cwcli scale` fixes that: it reads each bench's assigned port from its own `sites/common_site_config.json` (the source of truth - cwcli never invents a competing port store), widens the frappe service's published range in `conf/docker-compose.yml` to cover every bench, and applies it by **recreating only the frappe service** (`docker compose up -d --no-deps frappe`).
 This is **database-safe**: `--no-deps` leaves MariaDB, Redis, and the database volume untouched.
 
-Recreation reverts the container's home directory to the image, which wipes the **runtime-installed** node/python of **v13/v14** benches (v15/v16 are baked into the image and survive).
-`cwcli scale` repairs that automatically - it probes each bench's interpreter and re-runs cwcli's own idempotent installers only for a bench that actually broke - then relaunches every bench.
+Recreation reverts the container's home directory to the image, which would wipe the Python and Node.js versions installed when an older-major bench was created (v13/v14 on the current image; newer ones are baked into the image).
+`cwcli scale` keeps them: before recreating, it saves every runtime the image does not bake to the workspace, and restores it afterwards, so each bench keeps its exact interpreter with nothing re-downloaded.
+If that copy fails, it re-runs cwcli's own installers for any bench whose interpreter broke, then relaunches every bench.
 
 Because every bench shares one container's supervisor, expanding the range **restarts every serving bench in the instance** - this is unavoidable (the port map is fixed when the container is created), so `cwcli scale` confirms before proceeding unless `--yes` is given.
 
