@@ -116,8 +116,8 @@ def admin_only(verb: object, args: object = None) -> bool:
             str(publish.get("address") or "").strip() or publish.get("move") is True
         ):
             return True
-    flags = {"apps-checkout": ("reset",), "apps-update": ("force", "no_backup")}.get(str(verb))
-    return bool(flags) and isinstance(args, dict) and any(args.get(f) is True for f in flags)
+    flags = {"apps-checkout": ("reset",), "apps-update": ("force", "no_backup")}.get(str(verb), ())
+    return isinstance(args, dict) and any(args.get(f) is True for f in flags)
 
 
 def store_path() -> Path:
