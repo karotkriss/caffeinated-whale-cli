@@ -2982,7 +2982,7 @@ def axi_init(
         "--skip-assets",
         help="Pass --skip-assets to 'bench init' (and the ERPNext get-app) to skip the "
         "memory-hungry JS/CSS build, for test benches that never serve a UI. The web UI will "
-        "not render until assets are built with `cwcli axi build <project>`.",
+        "not render until assets are built; the init.assets_skipped warning names the command.",
     ),
     uid: int = typer.Option(
         None,

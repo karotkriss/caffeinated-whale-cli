@@ -604,7 +604,7 @@ def init(
         "--skip-assets",
         help="Pass --skip-assets to 'bench init' (and the ERPNext get-app) to skip the "
         "memory-hungry JS/CSS build, for benches that never serve a UI. The web UI will not "
-        "render until you build assets with 'cwcli run <project> build'.",
+        "render until assets are built; init prints the build command to run.",
     ),
     uid: int | None = typer.Option(
         None,

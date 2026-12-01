@@ -1545,13 +1545,6 @@ def init_bench(
             )
         emit(InitStepEnd(phase="bench_init"))
         bench_created = True
-        if skip_assets:
-            text = (
-                "Assets were not built (--skip-assets), so the site's web UI will not render "
-                f"until you run 'cwcli run {project_name} build'."
-            )
-            emit(InitNotice(code="init.assets_skipped", text=text))
-            warnings.append(Message("init.assets_skipped", text))
 
     # Pin setuptools<82 for version-13 to retain pkg_resources.
     if frappe_major == 13:
@@ -1718,6 +1711,13 @@ def init_bench(
         )
         emit(InitStepEnd(phase="erpnext_install"))
         erpnext_installed = True
+    if skip_assets and (bench_created or erpnext_installed):
+        text = (
+            "Assets were not built (--skip-assets), so the site's web UI will not render "
+            f"until you run 'cwcli run {project_name} --path {shlex.quote(bench_full_path)} build'."
+        )
+        emit(InitNotice(code="init.assets_skipped", text=text))
+        warnings.append(Message("init.assets_skipped", text))
     # A reused bench may be serving with processes that cannot import ERPNext; a
     # bench this run created is not serving yet.
     reloaded = reload_for_installed_apps(

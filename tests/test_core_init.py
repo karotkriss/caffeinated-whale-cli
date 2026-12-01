@@ -1397,7 +1397,8 @@ class TestSkipAssets:
         # The user is told the UI needs a build, with a command they can run.
         skipped = [w for w in result.warnings if w.code == "init.assets_skipped"]
         assert len(skipped) == 1
-        assert f"cwcli run {PROJECT} build" in skipped[0].text
+        # It names the new bench, so it is runnable on a multi-bench instance.
+        assert f"cwcli run {PROJECT} --path {BENCH_PATH} build" in skipped[0].text
 
     def test_default_never_skips_assets(self, monkeypatch, patched):
         container = FakeContainer()
@@ -1413,6 +1414,18 @@ class TestSkipAssets:
         use_container(monkeypatch, container)
         result = core_init.init_bench(PROJECT, **bench_kwargs(reuse_bench=True, skip_assets=True))
         assert all(w.code != "init.assets_skipped" for w in result.warnings)
+
+    def test_reused_bench_warns_when_erpnext_get_app_skipped_assets(self, monkeypatch, patched):
+        container = FakeContainer(dirs_exist={BENCH_PATH})
+        use_container(monkeypatch, container)
+        result = core_init.init_bench(
+            PROJECT, **bench_kwargs(reuse_bench=True, skip_assets=True, install_erpnext=True)
+        )
+        commands = [c["command"] for c in container.client.api.exec_calls]
+        assert not any("bench init" in c for c in commands)
+        assert any("--skip-assets erpnext" in c for c in commands)
+        skipped = [w for w in result.warnings if w.code == "init.assets_skipped"]
+        assert len(skipped) == 1
 
 
 class TestCustomFrappeUrl:
