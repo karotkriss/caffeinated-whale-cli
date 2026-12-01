@@ -62,7 +62,8 @@ def test_run_start_shows_the_restore_and_its_failure_without_verbose(console):
 def test_start_project_shows_the_restore_failure_without_verbose(console):
     status = _Console()
 
-    start_mod._start_project("proj", status=status, bench_path_override="/workspace/b")
+    # __wrapped__ skips @handle_docker_errors' host-Docker preflight (no Docker in the unit tier).
+    start_mod._start_project.__wrapped__("proj", status=status, bench_path_override="/workspace/b")
 
     assert any("Restoring the saved runtimes" in s for s in status.spinner)
     assert any("archive kept at /workspace/x.tar" in p for p in console.printed)
