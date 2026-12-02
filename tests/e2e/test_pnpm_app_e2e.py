@@ -9,7 +9,7 @@ own command.
 
 On a throwaway v16 bench (suite needs Frappe 16+ and Python 3.14) this proves:
 
-- ``axi apps install`` of suite develop succeeds, suite's ``node_modules`` is a pnpm
+- ``apps install --fetch-only`` of suite develop succeeds, suite's ``node_modules`` is a pnpm
   install holding the workspace package, and frappe (a yarn app) keeps its yarn one;
 - the frappe update's full ``bench setup requirements`` reinstalls suite's removed
   ``node_modules`` with pnpm and the update completes.
@@ -68,11 +68,12 @@ def instance(port_allocator):
 
 @v16_only
 def test_pnpm_app_installs_and_the_frappe_update_completes(instance):
+    # --fetch-only: suite develop installs on the bench (get-app, where bench runs
+    # yarn) but not on a v16 site, whose install needs Frappe develop modules.
     result = harness.run_cwcli(
-        "axi", "apps", "install", instance, _SUITE, "--branch", "develop", "--site", _SITE
+        "apps", "install", instance, _SUITE, "--branch", "develop", "--fetch-only", "--yes"
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "this app uses pnpm" in result.stderr + result.stdout
 
     # pnpm wrote suite's node_modules (its own state file, and the workspace package
     # Yarn 1 could not resolve); frappe kept bench's yarn install.

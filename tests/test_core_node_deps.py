@@ -75,7 +75,15 @@ def execs(monkeypatch):
 
     monkeypatch.setattr(node_deps.os, "execv", record)
     monkeypatch.setattr(node_deps.os, "execvpe", record)
-    monkeypatch.setattr(node_deps.subprocess, "run", lambda *a, **k: calls.append(("run", a)))
+
+    class _Done:
+        returncode = 0
+
+    def run(*a, **k):
+        calls.append(("run", a))
+        return _Done()
+
+    monkeypatch.setattr(node_deps.subprocess, "run", run)
     monkeypatch.setattr(
         node_deps.shutil,
         "which",
@@ -138,3 +146,18 @@ def test_shim_env_failure_leaves_bench_as_it_was(result):
             return result
 
     assert node_deps.yarn_shim_env(Container(), "/w/b") is None
+
+
+def test_a_read_only_node_dir_enables_pnpm_in_the_users_bin(tmp_path, monkeypatch, execs):
+    class _Refused:
+        returncode = 1
+
+    runs = []
+    monkeypatch.setattr(
+        node_deps.subprocess, "run", lambda argv, **k: runs.append(argv) or _Refused()
+    )
+    monkeypatch.chdir(_app(tmp_path, SUITE))
+    with pytest.raises(_Exec):
+        node_deps.main(["install"])
+    assert runs[1][:4] == ["/nvm/bin/corepack", "enable", "pnpm", "--install-directory"]
+    assert runs[1][4].endswith("/.local/bin")

@@ -81,14 +81,20 @@ def _pnpm_command(version: str | None) -> list[str]:
     asset build calls on PATH, and leaves yarn alone). Without corepack (Node older
     than 16.9, or 25+), pnpm's documented fallback: ``npm install -g pnpm``.
     """
+    # The node install can belong to another uid (the container user is remapped to
+    # the host's), so a refused write falls back to ~/.local/bin, which is on PATH.
+    local_bin = os.path.expanduser("~/.local/bin")
     corepack = shutil.which("corepack")
     if corepack:
-        subprocess.run([corepack, "enable", "pnpm"], check=False)  # best effort
+        if subprocess.run([corepack, "enable", "pnpm"], check=False).returncode != 0:
+            enable = [corepack, "enable", "pnpm", "--install-directory", local_bin]
+            subprocess.run(enable, check=False)
         return [corepack, f"pnpm@{version}" if version else "pnpm"]
     if not shutil.which("pnpm"):
         pin = version.split("+")[0] if version else "latest"
-        subprocess.run(["npm", "install", "-g", f"pnpm@{pin}"], check=False)
-    return ["pnpm"]
+        install = ["npm", "install", "-g", "--prefix", os.path.dirname(local_bin), f"pnpm@{pin}"]
+        subprocess.run(install, check=False)
+    return [shutil.which("pnpm") or os.path.join(local_bin, "pnpm")]
 
 
 def _real_yarn(own_dir: str) -> str | None:
