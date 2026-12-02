@@ -189,3 +189,27 @@ def test_a_read_only_node_dir_enables_pnpm_in_the_users_bin(tmp_path, monkeypatc
         node_deps.main(["install"])
     assert runs[1][:4] == ["/nvm/bin/corepack", "enable", "pnpm", "--install-directory"]
     assert runs[1][4].endswith("/.local/bin")
+
+
+@pytest.mark.parametrize(
+    "package, files, pin",
+    [
+        ({"packageManager": "pnpm@9.1.0+sha512.abc"}, (), "pnpm@9.1.0"),  # npm rejects +hash
+        ({"name": "x"}, ("pnpm-workspace.yaml",), "pnpm@latest"),
+    ],
+)
+def test_without_corepack_the_shim_installs_pnpm_with_npm(
+    tmp_path, monkeypatch, execs, package, files, pin
+):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(node_deps.shutil, "which", lambda name, path=None: None)
+    app = tmp_path / "app"
+    app.mkdir()
+    monkeypatch.chdir(_app(app, package, *files))
+    with pytest.raises(_Exec):
+        node_deps.main(["install", "--check-files"])
+    assert execs[0] == ("run", (["npm", "install", "-g", "--prefix", f"{home}/.local", pin],))
+    file, argv, env = execs[1]
+    assert file == f"{home}/.local/bin/pnpm"
+    assert argv == [file, "install", "--config.confirm-modules-purge=false"]
