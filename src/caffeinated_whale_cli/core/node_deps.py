@@ -31,8 +31,8 @@ def detect_package_manager(app_dir: str) -> tuple[str, str | None]:
     """``("pnpm", version or None)`` for a pnpm app, else ``("yarn", None)``.
 
     A declaration in ``package.json`` (``devEngines.packageManager``, then
-    ``packageManager``) wins; without one, a ``pnpm-workspace.yaml`` or
-    ``pnpm-lock.yaml`` marks the app as pnpm.
+    ``packageManager``) wins; without one, a ``pnpm-workspace.yaml`` marks the
+    app as pnpm. A bare ``pnpm-lock.yaml`` does not: yarn may still install it.
     """
     try:
         with open(os.path.join(app_dir, "package.json"), encoding="utf-8") as f:
@@ -56,9 +56,8 @@ def detect_package_manager(app_dir: str) -> tuple[str, str | None]:
 
     if declared is not None:
         return ("pnpm", declared[1]) if declared[0] == "pnpm" else ("yarn", None)
-    for marker in ("pnpm-workspace.yaml", "pnpm-lock.yaml"):
-        if os.path.exists(os.path.join(app_dir, marker)):
-            return ("pnpm", None)
+    if os.path.exists(os.path.join(app_dir, "pnpm-workspace.yaml")):
+        return ("pnpm", None)
     return ("yarn", None)
 
 

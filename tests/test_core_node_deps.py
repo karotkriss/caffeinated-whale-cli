@@ -37,7 +37,7 @@ SUITE = {
         ),
         ({"devEngines": {"packageManager": {"name": "pnpm"}}}, (), ("pnpm", None)),
         ({"packageManager": "pnpm@9.1.0+sha512.abc"}, (), ("pnpm", "9.1.0+sha512.abc")),
-        ({"name": "x"}, ("pnpm-lock.yaml",), ("pnpm", None)),
+        ({"name": "x"}, ("pnpm-lock.yaml",), ("yarn", None)),  # a lockfile alone is not enough
         ({"name": "x"}, ("pnpm-workspace.yaml",), ("pnpm", None)),
         # An explicit declaration beats a stray lockfile.
         ({"packageManager": "yarn@1.22.22"}, ("pnpm-lock.yaml",), ("yarn", None)),
@@ -53,7 +53,7 @@ def test_detect_package_manager(tmp_path, package, files, expected):
 def test_unreadable_package_json_falls_back_to_the_files(tmp_path):
     (tmp_path / "package.json").write_text("{not json")
     assert node_deps.detect_package_manager(str(tmp_path)) == ("yarn", None)
-    (tmp_path / "pnpm-lock.yaml").write_text("")
+    (tmp_path / "pnpm-workspace.yaml").write_text("")
     assert node_deps.detect_package_manager(str(tmp_path)) == ("pnpm", None)
 
 
