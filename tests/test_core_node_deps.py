@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import types
 
 import pytest
 
 from caffeinated_whale_cli.core import node_deps
+from caffeinated_whale_cli.core.errors import CwcliError
+
+# The embedded source itself, as the container runs it: there is no second copy to drift.
+_ns: dict = {"__name__": "yarn_shim", "__file__": "/bench/logs/.cwcli-bin/yarn"}
+exec(compile(node_deps.SHIM_SOURCE, "yarn", "exec"), _ns)
+shim = types.SimpleNamespace(**_ns)
+yarn_shim_env = node_deps.yarn_shim_env  # the real one; conftest stubs it for the callers
 
 
 def _app(tmp_path, package=None, *files):
@@ -47,20 +56,20 @@ SUITE = {
     ],
 )
 def test_detect_package_manager(tmp_path, package, files, expected):
-    assert node_deps.detect_package_manager(_app(tmp_path, package, *files)) == expected
+    assert shim.detect_package_manager(_app(tmp_path, package, *files)) == expected
 
 
 def test_unreadable_package_json_falls_back_to_the_files(tmp_path):
     (tmp_path / "package.json").write_text("{not json")
-    assert node_deps.detect_package_manager(str(tmp_path)) == ("yarn", None)
+    assert shim.detect_package_manager(str(tmp_path)) == ("yarn", None)
     (tmp_path / "pnpm-workspace.yaml").write_text("")
-    assert node_deps.detect_package_manager(str(tmp_path)) == ("pnpm", None)
+    assert shim.detect_package_manager(str(tmp_path)) == ("pnpm", None)
 
 
 def test_pnpm_install_is_frozen_only_with_a_lockfile(tmp_path):
-    assert "--frozen-lockfile" not in node_deps.pnpm_install_args(str(tmp_path))
+    assert "--frozen-lockfile" not in shim.pnpm_install_args(str(tmp_path))
     (tmp_path / "pnpm-lock.yaml").write_text("")
-    args = node_deps.pnpm_install_args(str(tmp_path))
+    args = shim.pnpm_install_args(str(tmp_path))
     assert args == ["install", "--frozen-lockfile", "--config.confirm-modules-purge=false"]
 
 
@@ -76,8 +85,8 @@ def execs(monkeypatch):
         calls.append(args)
         raise _Exec
 
-    monkeypatch.setattr(node_deps.os, "execv", record)
-    monkeypatch.setattr(node_deps.os, "execvpe", record)
+    monkeypatch.setattr(os, "execv", record)
+    monkeypatch.setattr(os, "execvpe", record)
 
     class _Done:
         returncode = 0
@@ -86,9 +95,9 @@ def execs(monkeypatch):
         calls.append(("run", a))
         return _Done()
 
-    monkeypatch.setattr(node_deps.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(
-        node_deps.shutil,
+        shutil,
         "which",
         lambda name, path=None: {"yarn": "/nvm/bin/yarn", "corepack": "/nvm/bin/corepack"}.get(
             name
@@ -100,7 +109,7 @@ def execs(monkeypatch):
 def test_shim_runs_pinned_pnpm_for_a_pnpm_app(tmp_path, monkeypatch, execs):
     monkeypatch.chdir(_app(tmp_path, SUITE, "pnpm-lock.yaml"))
     with pytest.raises(_Exec):
-        node_deps.main(["install", "--check-files"])
+        shim.main(["install", "--check-files"])
     assert execs[0] == ("run", (["/nvm/bin/corepack", "enable", "pnpm"],))
     file, argv, env = execs[1]
     assert argv == [
@@ -123,7 +132,7 @@ def test_shim_runs_pinned_pnpm_for_a_pnpm_app(tmp_path, monkeypatch, execs):
 def test_shim_hands_everything_else_to_the_real_yarn(tmp_path, monkeypatch, execs, package, argv):
     monkeypatch.chdir(_app(tmp_path, package))
     with pytest.raises(_Exec):
-        node_deps.main(argv)
+        shim.main(argv)
     assert execs == [("/nvm/bin/yarn", ["yarn", *argv])]
 
 
@@ -135,7 +144,7 @@ def test_shim_env_puts_a_working_shim_first_on_the_container_path(tmp_path):
             return 0, b"/nvm/bin:/usr/bin"
 
     c = Container()
-    env = node_deps.yarn_shim_env(c, "/workspace/bench/")
+    env = yarn_shim_env(c, "/workspace/bench/")
     assert env == {"PATH": "/workspace/bench/logs/.cwcli-bin:/nvm/bin:/usr/bin"}
     assert c.cmd[3] == "/workspace/bench/logs/.cwcli-bin/yarn"
 
@@ -166,14 +175,17 @@ def test_shim_env_puts_a_working_shim_first_on_the_container_path(tmp_path):
 
 
 @pytest.mark.parametrize("result", [(1, b"/usr/bin"), (0, b""), RuntimeError("gone")])
-def test_shim_env_failure_leaves_bench_as_it_was(result):
+def test_shim_env_failure_is_an_error_not_a_silent_fallback(result):
     class Container:
         def exec_run(self, cmd, stderr=True):
             if isinstance(result, Exception):
                 raise result
             return result
 
-    assert node_deps.yarn_shim_env(Container(), "/w/b") is None
+    with pytest.raises(CwcliError) as err:
+        yarn_shim_env(Container(), "/w/b")
+    assert err.value.code == "node.yarn_shim_failed"
+    assert "/w/b/logs/.cwcli-bin/yarn" in err.value.message
 
 
 def test_a_read_only_node_dir_enables_pnpm_in_the_users_bin(tmp_path, monkeypatch, execs):
@@ -181,12 +193,10 @@ def test_a_read_only_node_dir_enables_pnpm_in_the_users_bin(tmp_path, monkeypatc
         returncode = 1
 
     runs = []
-    monkeypatch.setattr(
-        node_deps.subprocess, "run", lambda argv, **k: runs.append(argv) or _Refused()
-    )
+    monkeypatch.setattr(subprocess, "run", lambda argv, **k: runs.append(argv) or _Refused())
     monkeypatch.chdir(_app(tmp_path, SUITE))
     with pytest.raises(_Exec):
-        node_deps.main(["install"])
+        shim.main(["install"])
     assert runs[1][:4] == ["/nvm/bin/corepack", "enable", "pnpm", "--install-directory"]
     assert runs[1][4].endswith("/.local/bin")
 
@@ -203,12 +213,12 @@ def test_without_corepack_the_shim_installs_pnpm_with_npm(
 ):
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(node_deps.shutil, "which", lambda name, path=None: None)
+    monkeypatch.setattr(shutil, "which", lambda name, path=None: None)
     app = tmp_path / "app"
     app.mkdir()
     monkeypatch.chdir(_app(app, package, *files))
     with pytest.raises(_Exec):
-        node_deps.main(["install", "--check-files"])
+        shim.main(["install", "--check-files"])
     assert execs[0] == ("run", (["npm", "install", "-g", "--prefix", f"{home}/.local", pin],))
     file, argv, env = execs[1]
     assert file == f"{home}/.local/bin/pnpm"

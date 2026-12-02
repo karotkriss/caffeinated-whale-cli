@@ -24,6 +24,7 @@ from caffeinated_whale_cli.commands import axi as axi_mod
 from caffeinated_whale_cli.core import apps as core_apps
 from caffeinated_whale_cli.core import docker as core_docker
 from caffeinated_whale_cli.core import resolvers
+from caffeinated_whale_cli.core.errors import CwcliError, ErrorKind
 
 from .test_core_apps import FakeContainer
 
@@ -256,6 +257,28 @@ def test_install_of_an_absent_app_is_permitted(container, monkeypatch, capsys):
     assert "get-app" in out
     assert "install-app" in out
     assert "ok: true" in out.lower()
+
+
+def test_an_unwritable_yarn_shim_fails_the_fetch_instead_of_running_bench_without_it(
+    container, monkeypatch, capsys
+):
+    """Without the shim a pnpm app's get-app fails inside bench anyway, so a shim that
+    cannot be written is a failed get-app (exit 1) and nothing is fetched or installed."""
+    ran = _record_steps(monkeypatch)
+
+    def unwritable(_container, bench_path):
+        raise CwcliError(ErrorKind.PRECONDITION, "node.yarn_shim_failed", "shim not written")
+
+    monkeypatch.setattr(core_apps.node_deps, "yarn_shim_env", unwritable)
+
+    with pytest.raises(typer.Exit) as exit_info:
+        axi_mod.axi_apps_install(
+            "proj", "hrms", site="a.localhost", bench=None, branch=None, if_not_present=False
+        )
+
+    assert exit_info.value.exit_code == 1
+    assert not any("get-app" in c or "install-app" in c for c in ran)
+    assert "shim not written" in capsys.readouterr().out
 
 
 def test_install_over_an_already_installed_app_is_refused(container, monkeypatch, capsys):

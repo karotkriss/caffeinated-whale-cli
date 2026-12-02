@@ -959,7 +959,14 @@ def install_apps(
 
             if node_env is None:
                 # get-app runs `yarn install` in the new app; a pnpm app needs pnpm.
-                node_env = node_deps.yarn_shim_env(frappe_container, path) or {}
+                try:
+                    node_env = node_deps.yarn_shim_env(frappe_container, path)
+                except CwcliError as exc:
+                    emit(AppsStepEnd(phase="get-app", app=target, site=None, ok=False))
+                    results.append(AppResult(app=target, site=None, action="get-app", ok=False))
+                    dep_fetch_failed = dep_fetch_failed or dep_node is not None
+                    warnings.append(Message(exc.code, exc.message))
+                    continue
             code = _run_step(
                 frappe_container,
                 get_cmd,
@@ -967,7 +974,7 @@ def install_apps(
                 emit=emit,
                 phase="get-app",
                 app=target,
-                environment=node_env or None,
+                environment=node_env,
             )
             if code != 0:
                 results.append(AppResult(app=target, site=None, action="get-app", ok=False))

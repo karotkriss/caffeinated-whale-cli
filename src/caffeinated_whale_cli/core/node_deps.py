@@ -11,10 +11,19 @@ bench commands that install apps: in a pnpm app, ``yarn install`` becomes a pnpm
 install through corepack, pinned to the declared version; every other call goes to
 the real yarn with its arguments untouched, so a yarn app keeps bench's exact command.
 
-This file is ALSO the shim: :func:`yarn_shim_env` copies its own source into the
-container and runs it there with the system ``python3``, so it must stay stdlib-only
-and import nothing from cwcli.
+The shim is :data:`SHIM_SOURCE`, embedded as text so every build (the compiled
+Windows exe included) carries it; :func:`yarn_shim_env` writes it into the container,
+where the system ``python3`` runs it, so it must stay stdlib-only.
 """
+
+from __future__ import annotations
+
+from .errors import CwcliError, ErrorKind
+
+SHIM_DIR = "logs/.cwcli-bin"  # under the bench, next to supervision's launcher
+
+SHIM_SOURCE = r'''#!/usr/bin/python3
+"""cwcli's ``yarn`` shim, written into the bench by cwcli (core/node_deps.py)."""
 
 from __future__ import annotations
 
@@ -23,8 +32,6 @@ import os
 import shutil
 import subprocess
 import sys
-
-SHIM_DIR = "logs/.cwcli-bin"  # under the bench, next to supervision's launcher
 
 
 def detect_package_manager(app_dir: str) -> tuple[str, str | None]:
@@ -121,6 +128,11 @@ def main(argv: list[str]) -> int:
     return 0  # unreachable: execv replaces the process
 
 
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+'''
+
+
 # The in-container writer: atomic, so concurrent cwcli runs never execute a half file.
 _WRITE_SHIM_PROG = (
     "import os, sys\n"
@@ -135,31 +147,28 @@ _WRITE_SHIM_PROG = (
 )
 
 
-def yarn_shim_env(container, bench_path: str) -> dict[str, str] | None:
+def yarn_shim_env(container, bench_path: str) -> dict[str, str]:
     """Write the shim into the bench and return the exec environment that puts it first.
 
-    ``None`` when the shim could not be written: the caller then runs bench exactly
-    as before, so a failure here can only cost the pnpm handling, never a yarn app.
+    Raises :class:`CwcliError` when the shim cannot be written: running bench without
+    it would fail a pnpm app the same way it always did, so the step must fail visibly.
     """
     shim_dir = f"{bench_path.rstrip('/')}/{SHIM_DIR}"
     try:
-        # shortcut: a compiled build (the Nuitka exe) ships no source to copy, so it
-        # falls back to bench as-is; embed the shim as a string if that ever matters.
-        with open(__file__, encoding="utf-8") as f:
-            source = "#!/usr/bin/python3\n" + f.read()
         # The system python, not pyenv's `python3` shim: that one prepends its own
         # dirs to PATH, and the PATH printed here becomes bench's PATH.
         code, out = container.exec_run(
-            ["/usr/bin/python3", "-c", _WRITE_SHIM_PROG, f"{shim_dir}/yarn", source],
+            ["/usr/bin/python3", "-c", _WRITE_SHIM_PROG, f"{shim_dir}/yarn", SHIM_SOURCE],
             stderr=False,
         )
-    except Exception:  # noqa: BLE001 - optional step, fall back to bench as-is
-        return None
-    path = out.decode("utf-8", "replace").strip() if isinstance(out, bytes) else ""
-    if code != 0 or not path:
-        return None
+        path = out.decode("utf-8", "replace").strip() if code == 0 else ""
+    except Exception:  # noqa: BLE001 - any failure is the one error below
+        path = ""
+    if not path:
+        raise CwcliError(
+            ErrorKind.PRECONDITION,
+            "node.yarn_shim_failed",
+            f"Could not write cwcli's yarn shim to {shim_dir}/yarn in the container, so "
+            "bench cannot install a pnpm app's JavaScript dependencies with pnpm.",
+        )
     return {"PATH": f"{shim_dir}:{path}"}
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))

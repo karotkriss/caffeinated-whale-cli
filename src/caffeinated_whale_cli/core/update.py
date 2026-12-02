@@ -2023,28 +2023,39 @@ def _update_apps(  # noqa: C901 - the state machine's phases are the function
                         output.append(event.text)
                     emit(event)
 
-                requirements = _run_step(
-                    frappe_container,
-                    # The core path keeps the full step (Node too) it always ran, with
-                    # each app's JS installed by its own package manager (node_deps).
-                    "bench setup requirements" + ("" if core_reset else " --python"),
-                    workdir=bench_path,
-                    phase="requirements",
-                    item="bench",
-                    index=1,
-                    total=1,
-                    emit=_keep_output,
-                    warnings=warnings,
-                    failed=[],
-                    unknown=[],
-                    environment=(
+                # The core path keeps the full step (Node too) it always ran, with
+                # each app's JS installed by its own package manager (node_deps).
+                try:
+                    node_env = (
                         node_deps.yarn_shim_env(frappe_container, bench_path)
                         if core_reset
                         else None
-                    ),
-                )
-                if requirements == "failed":
-                    requirements_cause = _failure_cause("".join(output))
+                    )
+                except CwcliError as exc:
+                    requirements = "failed"
+                    requirements_cause = [exc.message]
+                    emit(
+                        UpdateStepEnd(
+                            phase="requirements", item="bench", status="failed", message=exc.message
+                        )
+                    )
+                else:
+                    requirements = _run_step(
+                        frappe_container,
+                        "bench setup requirements" + ("" if core_reset else " --python"),
+                        workdir=bench_path,
+                        phase="requirements",
+                        item="bench",
+                        index=1,
+                        total=1,
+                        emit=_keep_output,
+                        warnings=warnings,
+                        failed=[],
+                        unknown=[],
+                        environment=node_env,
+                    )
+                    if requirements == "failed":
+                        requirements_cause = _failure_cause("".join(output))
             if requirements in ("failed", "unknown"):
                 cause = " ".join(line.strip() for line in requirements_cause)
                 warnings.append(
