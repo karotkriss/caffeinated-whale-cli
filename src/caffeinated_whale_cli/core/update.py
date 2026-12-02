@@ -68,6 +68,7 @@ from . import (
     bench_ops,
     bench_read,
     credbridge,
+    node_deps,
     resolvers,
     supervision,
     update_preflight,
@@ -2024,7 +2025,8 @@ def _update_apps(  # noqa: C901 - the state machine's phases are the function
 
                 requirements = _run_step(
                     frappe_container,
-                    # The core path keeps the full step (Node too) it always ran.
+                    # The core path keeps the full step (Node too) it always ran, with
+                    # each app's JS installed by its own package manager (node_deps).
                     "bench setup requirements" + ("" if core_reset else " --python"),
                     workdir=bench_path,
                     phase="requirements",
@@ -2035,6 +2037,11 @@ def _update_apps(  # noqa: C901 - the state machine's phases are the function
                     warnings=warnings,
                     failed=[],
                     unknown=[],
+                    environment=(
+                        node_deps.yarn_shim_env(frappe_container, bench_path)
+                        if core_reset
+                        else None
+                    ),
                 )
                 if requirements == "failed":
                     requirements_cause = _failure_cause("".join(output))

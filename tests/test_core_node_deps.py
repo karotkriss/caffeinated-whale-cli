@@ -1,0 +1,140 @@
+"""The package-manager detection and the ``yarn`` shim bench's installs run through."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from caffeinated_whale_cli.core import node_deps
+
+
+def _app(tmp_path, package=None, *files):
+    if package is not None:
+        (tmp_path / "package.json").write_text(json.dumps(package))
+    for name in files:
+        (tmp_path / name).write_text("")
+    return str(tmp_path)
+
+
+SUITE = {
+    "devEngines": {"packageManager": {"name": "pnpm", "version": "12.10.1", "onFail": "download"}},
+    "dependencies": {"@suite/collab-client": "workspace:*"},
+}
+
+
+@pytest.mark.parametrize(
+    "package, files, expected",
+    [
+        (SUITE, ("pnpm-lock.yaml", "pnpm-workspace.yaml"), ("pnpm", "12.10.1")),
+        (
+            {"devEngines": {"packageManager": [{"name": "pnpm", "version": "^10"}]}},
+            (),
+            ("pnpm", "^10"),
+        ),
+        ({"devEngines": {"packageManager": {"name": "pnpm"}}}, (), ("pnpm", None)),
+        ({"packageManager": "pnpm@9.1.0+sha512.abc"}, (), ("pnpm", "9.1.0+sha512.abc")),
+        ({"name": "x"}, ("pnpm-lock.yaml",), ("pnpm", None)),
+        ({"name": "x"}, ("pnpm-workspace.yaml",), ("pnpm", None)),
+        # An explicit declaration beats a stray lockfile.
+        ({"packageManager": "yarn@1.22.22"}, ("pnpm-lock.yaml",), ("yarn", None)),
+        ({"devEngines": {"packageManager": {"name": "npm"}}}, ("pnpm-lock.yaml",), ("yarn", None)),
+        ({"name": "frappe", "dependencies": {"vue": "^3"}}, ("yarn.lock",), ("yarn", None)),
+        (None, (), ("yarn", None)),
+    ],
+)
+def test_detect_package_manager(tmp_path, package, files, expected):
+    assert node_deps.detect_package_manager(_app(tmp_path, package, *files)) == expected
+
+
+def test_unreadable_package_json_falls_back_to_the_files(tmp_path):
+    (tmp_path / "package.json").write_text("{not json")
+    assert node_deps.detect_package_manager(str(tmp_path)) == ("yarn", None)
+    (tmp_path / "pnpm-lock.yaml").write_text("")
+    assert node_deps.detect_package_manager(str(tmp_path)) == ("pnpm", None)
+
+
+def test_pnpm_install_is_frozen_only_with_a_lockfile(tmp_path):
+    assert "--frozen-lockfile" not in node_deps.pnpm_install_args(str(tmp_path))
+    (tmp_path / "pnpm-lock.yaml").write_text("")
+    args = node_deps.pnpm_install_args(str(tmp_path))
+    assert args == ["install", "--frozen-lockfile", "--config.confirm-modules-purge=false"]
+
+
+class _Exec(Exception):
+    pass
+
+
+@pytest.fixture
+def execs(monkeypatch):
+    calls = []
+
+    def record(*args):
+        calls.append(args)
+        raise _Exec
+
+    monkeypatch.setattr(node_deps.os, "execv", record)
+    monkeypatch.setattr(node_deps.os, "execvpe", record)
+    monkeypatch.setattr(node_deps.subprocess, "run", lambda *a, **k: calls.append(("run", a)))
+    monkeypatch.setattr(
+        node_deps.shutil,
+        "which",
+        lambda name, path=None: {"yarn": "/nvm/bin/yarn", "corepack": "/nvm/bin/corepack"}.get(
+            name
+        ),
+    )
+    return calls
+
+
+def test_shim_runs_pinned_pnpm_for_a_pnpm_app(tmp_path, monkeypatch, execs):
+    monkeypatch.chdir(_app(tmp_path, SUITE, "pnpm-lock.yaml"))
+    with pytest.raises(_Exec):
+        node_deps.main(["install", "--check-files"])
+    assert execs[0] == ("run", (["/nvm/bin/corepack", "enable", "pnpm"],))
+    file, argv, env = execs[1]
+    assert argv == [
+        "/nvm/bin/corepack",
+        "pnpm@12.10.1",
+        "install",
+        "--frozen-lockfile",
+        "--config.confirm-modules-purge=false",
+    ]
+    assert env["COREPACK_ENABLE_DOWNLOAD_PROMPT"] == "0"
+
+
+@pytest.mark.parametrize(
+    "package, argv",
+    [
+        ({"name": "frappe"}, ["install", "--check-files"]),  # bench's exact yarn command
+        (SUITE, ["run", "build"]),  # only an install is redirected
+    ],
+)
+def test_shim_hands_everything_else_to_the_real_yarn(tmp_path, monkeypatch, execs, package, argv):
+    monkeypatch.chdir(_app(tmp_path, package))
+    with pytest.raises(_Exec):
+        node_deps.main(argv)
+    assert execs == [("/nvm/bin/yarn", ["yarn", *argv])]
+
+
+def test_shim_env_puts_the_shim_first_on_the_container_path():
+    class Container:
+        def exec_run(self, cmd, stderr=True):
+            self.cmd = cmd
+            return 0, b"/nvm/bin:/usr/bin"
+
+    c = Container()
+    env = node_deps.yarn_shim_env(c, "/workspace/bench/")
+    assert env == {"PATH": "/workspace/bench/logs/.cwcli-bin:/nvm/bin:/usr/bin"}
+    assert c.cmd[3] == "/workspace/bench/logs/.cwcli-bin/yarn"
+    assert c.cmd[4].startswith("#!/usr/bin/python3\n") and "def main(" in c.cmd[4]
+
+
+@pytest.mark.parametrize("result", [(1, b"/usr/bin"), (0, b""), RuntimeError("gone")])
+def test_shim_env_failure_leaves_bench_as_it_was(result):
+    class Container:
+        def exec_run(self, cmd, stderr=True):
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+    assert node_deps.yarn_shim_env(Container(), "/w/b") is None

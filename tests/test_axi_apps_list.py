@@ -203,7 +203,7 @@ def _record_steps(monkeypatch) -> list[str]:
     """Capture every command `_run_step` would exec, and report each as a success."""
     ran: list[str] = []
 
-    def fake_run_step(_c, cmd, _workdir, *, emit, phase, app=None, site=None):
+    def fake_run_step(_c, cmd, _workdir, *, emit, phase, app=None, site=None, environment=None):
         ran.append(cmd)
         emit(core_apps.AppsStepEnd(phase=phase, app=app, site=site, ok=True))
         return 0
@@ -216,7 +216,7 @@ def test_a_failed_install_step_exits_one(container, monkeypatch, capsys):
     """Reads `report.ok`, NOT the envelope status: a failed step is a WARNING
     envelope, and WARNING maps to exit 0 on every other verb."""
 
-    def failing_step(_c, cmd, _workdir, *, emit, phase, app=None, site=None):
+    def failing_step(_c, cmd, _workdir, *, emit, phase, app=None, site=None, environment=None):
         emit(core_apps.AppsStepEnd(phase=phase, app=app, site=site, ok=False))
         return 1
 
@@ -347,7 +347,7 @@ def test_install_if_not_present_still_fails_on_a_real_failure(container, monkeyp
     """The exit code stays trustworthy under --if-not-present: a genuine install
     failure still exits 1, so a CI step no longer has to swallow every error."""
 
-    def failing_step(_c, cmd, _workdir, *, emit, phase, app=None, site=None):
+    def failing_step(_c, cmd, _workdir, *, emit, phase, app=None, site=None, environment=None):
         emit(core_apps.AppsStepEnd(phase=phase, app=app, site=site, ok=False))
         return 1
 
