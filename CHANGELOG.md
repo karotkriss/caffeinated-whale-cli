@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.10.1] - 2026-12-02
+
+### Fixed
+
+- **`apps install` and the core-app update work with pnpm apps** - an app whose frontend uses pnpm (frappe/suite develop) no longer fails the install or the update with `registry.yarnpkg.com/...: Not found`.
+  - An app that declares pnpm in its `package.json` (`devEngines.packageManager` or `packageManager`), or ships `pnpm-workspace.yaml`, gets its JavaScript dependencies installed with pnpm at the declared version, and the `pnpm` command is enabled in the container for Frappe's asset build.
+  - Every other app keeps bench's own `yarn install --check-files`.
+
 ## [3.10.0] - 2026-12-01
 
 ### Added
