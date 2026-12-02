@@ -42,7 +42,7 @@ from pathlib import PurePosixPath
 from docker.errors import DockerException
 
 from ..utils import bench_sites
-from . import app_deps, bench_read, credbridge, git_remotes, resolvers, supervision
+from . import app_deps, bench_read, credbridge, git_remotes, node_deps, resolvers, supervision
 from .app_catalog import remote_key
 from .envelope import Choice, Message, Result, Status
 from .errors import CwcliError, ErrorKind
@@ -361,6 +361,7 @@ def _run_step(
     phase: str,
     app: str | None = None,
     site: str | None = None,
+    environment: dict[str, str] | None = None,
 ) -> int:
     """Run one bench command, narrating it as events. Returns the exit code.
 
@@ -370,7 +371,7 @@ def _run_step(
     """
     emit(AppsCommand(command=cmd))
     exit_code = 1
-    for event in exec_stream(frappe_container, cmd, workdir=workdir):
+    for event in exec_stream(frappe_container, cmd, workdir=workdir, environment=environment):
         if isinstance(event, ExecChunk):
             emit(AppsOutput(phase=phase, app=app, site=site, stream=event.stream, text=event.text))
         else:
@@ -900,6 +901,7 @@ def install_apps(
         (n.target, n.ref, n) for n in deps if not n.on_bench
     ] + [(*_requested(target), None) for target in apps]
     dep_fetch_failed = False
+    node_env: dict[str, str] | None = None
 
     # Bridge the container's git back to the host's gh/glab for private-repo
     # fetches. Inert for public repos (git only calls a credential helper on 401),
@@ -955,8 +957,24 @@ def install_apps(
             emit(AppsAnnounce(phase="get-app", app=target))
             emit(AppsCommand(command=command))
 
+            if node_env is None:
+                # get-app runs `yarn install` in the new app; a pnpm app needs pnpm.
+                try:
+                    node_env = node_deps.yarn_shim_env(frappe_container, path)
+                except CwcliError as exc:
+                    emit(AppsStepEnd(phase="get-app", app=target, site=None, ok=False))
+                    results.append(AppResult(app=target, site=None, action="get-app", ok=False))
+                    dep_fetch_failed = dep_fetch_failed or dep_node is not None
+                    warnings.append(Message(exc.code, exc.message))
+                    continue
             code = _run_step(
-                frappe_container, get_cmd, path, emit=emit, phase="get-app", app=target
+                frappe_container,
+                get_cmd,
+                path,
+                emit=emit,
+                phase="get-app",
+                app=target,
+                environment=node_env,
             )
             if code != 0:
                 results.append(AppResult(app=target, site=None, action="get-app", ok=False))

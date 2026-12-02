@@ -627,6 +627,22 @@ class TestFrappeFork:
         assert any("set-maintenance-mode off" in c for c in calls)
         assert report.migrated_sites == ["a.localhost"]
 
+    def test_an_unwritable_yarn_shim_fails_requirements_and_migrates_nothing(
+        self, monkeypatch, wired
+    ):
+        def unwritable(_container, bench_path):
+            raise CwcliError(ErrorKind.PRECONDITION, "node.yarn_shim_failed", "shim not written")
+
+        monkeypatch.setattr(core_update.node_deps, "yarn_shim_env", unwritable)
+
+        report = _update(apps=["frappe"]).data
+
+        calls = [c if isinstance(c, str) else " ".join(c) for c in wired.calls]
+        assert "bench setup requirements" not in calls
+        assert report.requirements == "failed" and report.requirements_cause == ["shim not written"]
+        assert report.migrated_sites == []
+        assert report.ok is False
+
     def test_a_failed_reset_rides_failed_apps_as_frappe_and_migrates_nothing(self, wired):
         wired.fail_on = ["git reset --hard"]
 

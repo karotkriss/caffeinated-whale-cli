@@ -24,6 +24,7 @@ from caffeinated_whale_cli.commands import axi as axi_mod
 from caffeinated_whale_cli.core import apps as core_apps
 from caffeinated_whale_cli.core import docker as core_docker
 from caffeinated_whale_cli.core import resolvers
+from caffeinated_whale_cli.core.errors import CwcliError, ErrorKind
 
 from .test_core_apps import FakeContainer
 
@@ -203,7 +204,7 @@ def _record_steps(monkeypatch) -> list[str]:
     """Capture every command `_run_step` would exec, and report each as a success."""
     ran: list[str] = []
 
-    def fake_run_step(_c, cmd, _workdir, *, emit, phase, app=None, site=None):
+    def fake_run_step(_c, cmd, _workdir, *, emit, phase, app=None, site=None, environment=None):
         ran.append(cmd)
         emit(core_apps.AppsStepEnd(phase=phase, app=app, site=site, ok=True))
         return 0
@@ -216,7 +217,7 @@ def test_a_failed_install_step_exits_one(container, monkeypatch, capsys):
     """Reads `report.ok`, NOT the envelope status: a failed step is a WARNING
     envelope, and WARNING maps to exit 0 on every other verb."""
 
-    def failing_step(_c, cmd, _workdir, *, emit, phase, app=None, site=None):
+    def failing_step(_c, cmd, _workdir, *, emit, phase, app=None, site=None, environment=None):
         emit(core_apps.AppsStepEnd(phase=phase, app=app, site=site, ok=False))
         return 1
 
@@ -256,6 +257,28 @@ def test_install_of_an_absent_app_is_permitted(container, monkeypatch, capsys):
     assert "get-app" in out
     assert "install-app" in out
     assert "ok: true" in out.lower()
+
+
+def test_an_unwritable_yarn_shim_fails_the_fetch_instead_of_running_bench_without_it(
+    container, monkeypatch, capsys
+):
+    """Without the shim a pnpm app's get-app fails inside bench anyway, so a shim that
+    cannot be written is a failed get-app (exit 1) and nothing is fetched or installed."""
+    ran = _record_steps(monkeypatch)
+
+    def unwritable(_container, bench_path):
+        raise CwcliError(ErrorKind.PRECONDITION, "node.yarn_shim_failed", "shim not written")
+
+    monkeypatch.setattr(core_apps.node_deps, "yarn_shim_env", unwritable)
+
+    with pytest.raises(typer.Exit) as exit_info:
+        axi_mod.axi_apps_install(
+            "proj", "hrms", site="a.localhost", bench=None, branch=None, if_not_present=False
+        )
+
+    assert exit_info.value.exit_code == 1
+    assert not any("get-app" in c or "install-app" in c for c in ran)
+    assert "shim not written" in capsys.readouterr().out
 
 
 def test_install_over_an_already_installed_app_is_refused(container, monkeypatch, capsys):
@@ -347,7 +370,7 @@ def test_install_if_not_present_still_fails_on_a_real_failure(container, monkeyp
     """The exit code stays trustworthy under --if-not-present: a genuine install
     failure still exits 1, so a CI step no longer has to swallow every error."""
 
-    def failing_step(_c, cmd, _workdir, *, emit, phase, app=None, site=None):
+    def failing_step(_c, cmd, _workdir, *, emit, phase, app=None, site=None, environment=None):
         emit(core_apps.AppsStepEnd(phase=phase, app=app, site=site, ok=False))
         return 1
 

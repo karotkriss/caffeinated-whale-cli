@@ -236,6 +236,24 @@ def _no_real_remote_app_reads(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _yarn_shim_written(request, monkeypatch):
+    """Answer the yarn-shim write (``core.node_deps.yarn_shim_env``) in the unit tier.
+
+    Every get-app and core-update requirements step writes the shim into the
+    container first, and the bench fakes model bench, not that write. The shim and
+    its failure path are tested against ``node_deps`` directly, which keeps its own
+    reference to the real function (``tests/test_core_node_deps.py``)."""
+    if request.node.get_closest_marker("unit"):
+        from caffeinated_whale_cli.core import node_deps
+
+        monkeypatch.setattr(
+            node_deps,
+            "yarn_shim_env",
+            lambda container, bench_path: {"PATH": f"{bench_path}/logs/.cwcli-bin:/usr/bin"},
+        )
+
+
+@pytest.fixture(autouse=True)
 def _no_real_boot_unit_repair(request, monkeypatch):
     """Keep the unit tier off the operator's REAL boot units.
 
