@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -124,7 +127,8 @@ def test_shim_hands_everything_else_to_the_real_yarn(tmp_path, monkeypatch, exec
     assert execs == [("/nvm/bin/yarn", ["yarn", *argv])]
 
 
-def test_shim_env_puts_the_shim_first_on_the_container_path():
+@pytest.mark.slow_budget
+def test_shim_env_puts_a_working_shim_first_on_the_container_path(tmp_path):
     class Container:
         def exec_run(self, cmd, stderr=True):
             self.cmd = cmd
@@ -134,7 +138,31 @@ def test_shim_env_puts_the_shim_first_on_the_container_path():
     env = node_deps.yarn_shim_env(c, "/workspace/bench/")
     assert env == {"PATH": "/workspace/bench/logs/.cwcli-bin:/nvm/bin:/usr/bin"}
     assert c.cmd[3] == "/workspace/bench/logs/.cwcli-bin/yarn"
-    assert c.cmd[4].startswith("#!/usr/bin/python3\n") and "def main(" in c.cmd[4]
+
+    # Run the delivered file as `yarn`, first on PATH, the way bench calls it in a yarn
+    # app: the real yarn later on PATH must get bench's exact `install --check-files`.
+    shim_dir, real_dir = tmp_path / "shim", tmp_path / "real"
+    shim_dir.mkdir()
+    real_dir.mkdir()
+    shim = shim_dir / "yarn"
+    shim.write_text(c.cmd[4])
+    shim.chmod(0o755)
+    record = tmp_path / "argv"
+    fake = real_dir / "yarn"
+    fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{record}"\n')
+    fake.chmod(0o755)
+    app = tmp_path / "app"
+    app.mkdir()
+    _app(app, {"name": "frappe"}, "yarn.lock")
+    path = os.pathsep.join([str(shim_dir), str(real_dir), os.environ.get("PATH", "")])
+    done = subprocess.run(
+        [sys.executable, "-I", str(shim), "install", "--check-files"],
+        cwd=app,
+        env=dict(os.environ, PATH=path),
+        timeout=20,
+    )
+    assert done.returncode == 0
+    assert record.read_text().splitlines() == ["install", "--check-files"]
 
 
 @pytest.mark.parametrize("result", [(1, b"/usr/bin"), (0, b""), RuntimeError("gone")])
