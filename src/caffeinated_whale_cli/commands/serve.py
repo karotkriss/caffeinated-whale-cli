@@ -388,6 +388,8 @@ SETTINGS = frozenset(
 # The least role a GET needs; anything not named here is a read every role may make.
 _GET_ROLES = {
     "/api/v1/integrations": "admin",
+    # A site's kept Administrator password (`axi new-site --generate-admin-password`).
+    "/api/v1/sites/admin-password": "admin",
     "/api/v1/backups/download": "operator",
     "/api/v1/publish/options": "operator",
 }
@@ -752,6 +754,34 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_site_admin_password(self, query: dict) -> None:
+        """The Administrator password cwcli kept for a site it generated one for (Admin
+        only). ``kept: false`` when it kept none; the value is never logged."""
+        from ..core import site_secrets
+
+        project = (query.get("project") or [""])[0]
+        site = (query.get("site") or [""])[0]
+        if not project or not site:
+            self._send_error(
+                400, ErrorKind.USAGE.value, "site.required", "Name the project and the site."
+            )
+            return
+        try:
+            password = site_secrets.reveal(project, site)
+        except CwcliError as error:
+            self._send_error(500, error.kind.value, error.code, error.message)
+            return
+        self._send_json(
+            {
+                "data": {
+                    "project": project,
+                    "site": site,
+                    "kept": password is not None,
+                    "password": password,
+                }
+            }
+        )
 
     def _send_error(self, status: int, kind: str, code: str, message: str, **extra) -> None:
         self._send_json(_error_body(kind, code, message, **extra), status=status)
@@ -1324,6 +1354,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_metrics(query)
         elif path == "/api/v1/sites/icons":
             self._send_json({"data": {"icons": self.site_icons.all()}})
+        elif path == "/api/v1/sites/admin-password":
+            self._send_site_admin_password(query)
         elif path == "/api/v1/updates":
             self._send_updates()
         elif path == "/api/v1/schedules":

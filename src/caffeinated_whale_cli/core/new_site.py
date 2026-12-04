@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import app_catalog, app_deps, db_password, resolvers
+from . import app_catalog, app_deps, db_password, resolvers, site_secrets
 from . import apps as core_apps
 from . import docker as core_docker
 from .envelope import Message, Result, Status
@@ -54,6 +54,9 @@ class NewSiteReport:
     # named in a warning.
     processes_restarted: list[str] = field(default_factory=list)
     ok: bool = True
+    # True when cwcli kept the Administrator password sealed on this machine (a
+    # generated one): the web UI's site page shows it to an Admin.
+    admin_password_kept: bool = False
 
 
 def check_site_name(site: str) -> None:
@@ -99,9 +102,14 @@ def new_site(
     dep_sources: dict[str, str] | None = None,
     ignore_frappe_range: bool = False,
     reload: bool = True,
+    keep_admin_password: bool = False,
     on_event: OnEvent | None = None,
 ) -> Result[NewSiteReport]:
     """Create ``site`` and install ``apps`` on it (each a bench app name).
+
+    ``keep_admin_password`` seals the Administrator password on this machine as soon
+    as ``bench new-site`` succeeds (``core.site_secrets``), for a password nobody
+    typed; a later step that fails still leaves it retrievable.
 
     ``reload=False`` skips the end-of-operation reload of a serving bench, for a
     caller (a restore drill, a transfer) whose own next step restarts the bench.
@@ -279,6 +287,8 @@ def new_site(
         emit(InitStepStart(phase="new_site", item=site, message=f"Creating site {site}"))
         _run_exec(container, cmd, phase="new_site", emit=emit, environment=env, collect=True)
         emit(InitStepEnd(phase="new_site"))
+        if keep_admin_password:
+            site_secrets.remember(project, site, admin_password)
         # Steering 041: Frappe scopes the new database user to the container's CURRENT
         # address; widen it to '%' now, so a restart that changes the IP cannot lock
         # the site out. A failure here is a warning, never a failed creation.
@@ -373,6 +383,7 @@ def new_site(
             developer_mode=dev_set,
             processes_restarted=reloaded.restarted,
             ok=reloaded.ok and not moved_scope_unknown,
+            admin_password_kept=keep_admin_password,
         ),
         warnings=warnings,
     )

@@ -408,3 +408,28 @@ def test_publication_reads_checks_and_jobs_by_role(daemon, monkeypatch):
     assert _req(daemon, "/api/v1/jobs", new_site, admin)[0] == 202
     job["verb"] = "unpublish-site"
     assert _req(daemon, "/api/v1/jobs", job, operator)[0] == 403
+
+
+def test_a_kept_admin_password_is_shown_to_an_admin_only(daemon):
+    """A site's generated Administrator password is an Admin's read alone."""
+    from caffeinated_whale_cli.core import site_secrets
+
+    site_secrets.remember("p", "erp.example.com", "kept-pw-123")
+    path = "/api/v1/sites/admin-password?project=p&site=erp.example.com"
+    for who, pw in (("vic", "vic-pw"), ("otto", "otto-pw")):
+        _, _, cookie = _sign_in(daemon, who, pw)
+        status, body, _ = _req(daemon, path, cookie=cookie)
+        assert status == 403 and _code(body) == "auth.role_forbidden", who
+
+    _, _, cookie = _sign_in(daemon, "ana", "ana-pw")
+    status, body, _ = _req(daemon, path, cookie=cookie)
+    assert status == 200
+    assert body["data"] == {
+        "project": "p",
+        "site": "erp.example.com",
+        "kept": True,
+        "password": "kept-pw-123",
+    }
+    other = "/api/v1/sites/admin-password?project=p&site=other.example.com"
+    status, body, _ = _req(daemon, other, cookie=cookie)
+    assert status == 200 and body["data"]["kept"] is False and body["data"]["password"] is None

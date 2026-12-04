@@ -624,6 +624,85 @@ def _create_job(
     return read_job(job_id)
 
 
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$")
+
+
+@contextlib.contextmanager
+def _requests_lock():
+    """Serialize request-id lookups and creations across PROCESSES (``_CREATE_LOCK`` is
+    per process): two callers repeating one request at once must start one job."""
+    directory = jobs_dir()
+    directory.mkdir(parents=True, exist_ok=True, mode=shared_home.dir_mode(0o700))
+    fd = os.open(directory / ".requests.lock", os.O_CREAT | os.O_RDWR, shared_home.file_mode(0o600))
+    try:
+        if sys.platform == "win32":  # pragma: no cover - exercised on Windows CI
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        if sys.platform == "win32":  # pragma: no cover - exercised on Windows CI
+            import msvcrt
+
+            with contextlib.suppress(OSError):
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        os.close(fd)
+
+
+def start_detached(
+    verb: str,
+    target: dict[str, Any],
+    args: dict[str, Any],
+    *,
+    request_id: str | None = None,
+    consent: bool = False,
+    secret_values: dict[str, str] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Start a job from the command line and return at once: ``(record, reused)``.
+
+    The job is the same durable job the web UI starts (a worker in its own process
+    session, events under ``jobs/<id>/``), so it outlives the calling command and
+    shows on the web UI's Jobs page. With ``request_id``, a job already recorded for
+    that id is returned instead of starting a second one (``reused`` True), so a
+    caller that lost the answer to its first call can safely repeat it. Request ids
+    are remembered as long as their job is kept (every active job and the newest
+    finished ones).
+    """
+    if request_id is not None and not _REQUEST_ID_RE.fullmatch(request_id):
+        raise CwcliError(
+            ErrorKind.USAGE,
+            "job.request_id_invalid",
+            "A request id is 1-80 letters, digits and . _ : - starting with a letter or digit.",
+        )
+    import getpass
+
+    origin = {"via": "axi", "account": getpass.getuser(), "role": "admin"}
+    if request_id is not None:
+        origin["request_id"] = request_id
+    with _requests_lock():
+        if request_id is not None:
+            for record in list_jobs():
+                if (record.get("origin") or {}).get("request_id") == request_id:
+                    if record.get("verb") != verb:
+                        raise CwcliError(
+                            ErrorKind.CONFLICT,
+                            "job.request_id_reused",
+                            f"Request id '{request_id}' already names job '{record['id']}', "
+                            f"a {record.get('verb')} job, not {verb}.",
+                            hint="Use a new request id for a different operation.",
+                            detail={"job_id": record["id"]},
+                        )
+                    return read_job(str(record["id"])), True
+        record = create_job(
+            verb, target, args, consent=consent, secret_values=secret_values, origin=origin
+        )
+    return record, False
+
+
 def _retry_refusal(record: dict[str, Any]) -> tuple[str, str] | None:
     """Why a job cannot be retried (code, message), or None when it can."""
     if record.get("state") == "interrupted":
@@ -1598,6 +1677,8 @@ def _dispatch(
             with_deps=args.get("with_deps") is True,
             dep_sources=_dep_sources(args),
             ignore_frappe_range=args.get("ignore_frappe_range") is True,
+            # The arg name avoids the words the secret-free spec refuses.
+            keep_admin_password=args.get("remember_generated_admin") is True,
             on_event=emit,
         )
         if result.data is not None:
@@ -1694,6 +1775,7 @@ def _dispatch(
             site,
             bench=bench,
             consent=consent,
+            if_present=args.get("if_present") is True,
             db_root_password=_db_root_password(secret_values),
             on_event=emit,
         )
@@ -1734,7 +1816,10 @@ def _dispatch(
             sites=[str(value) for value in args.get("sites") or []] or None,
             branch=args.get("branch") or None,
             fetch_only=bool(args.get("fetch_only")),
-            if_not_present=True,
+            # The page always asks for the idempotent install; `axi apps install --detach`
+            # passes its own flag.
+            if_not_present=args.get("if_not_present") is not False,
+            require_absent=args.get("require_absent") is True,
             with_deps=args.get("with_deps") is True,
             dep_sources=_dep_sources(args),
             ignore_frappe_range=args.get("ignore_frappe_range") is True,

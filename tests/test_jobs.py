@@ -1910,3 +1910,51 @@ def test_the_job_runner_names_itself_for_maintenance_records(fake_spawn, monkeyp
     jobs.run_job(record["id"])
 
     assert seen["env"] == record["id"]
+
+
+class TestStartDetached:
+    """A command-line caller starts the same durable job the web UI does."""
+
+    def test_starts_a_job_attributed_to_the_command_line(self, fake_spawn):
+        record, reused = jobs.start_detached(
+            "unlock", {"project": "p", "site": "s.localhost"}, {}, request_id="op-1"
+        )
+
+        assert reused is False and record["verb"] == "unlock"
+        assert record["origin"]["via"] == "axi" and record["origin"]["request_id"] == "op-1"
+        assert len(fake_spawn) == 1
+
+    def test_the_same_request_id_returns_the_job_it_started(self, fake_spawn):
+        first, _ = jobs.start_detached("unlock", {"project": "p"}, {}, request_id="op-2")
+
+        again, reused = jobs.start_detached("unlock", {"project": "p"}, {}, request_id="op-2")
+
+        assert reused is True and again["id"] == first["id"]
+        assert len(fake_spawn) == 1  # nothing new was started
+
+    def test_a_request_id_naming_another_operation_is_a_conflict(self, fake_spawn):
+        jobs.start_detached("unlock", {"project": "p"}, {}, request_id="op-3")
+
+        with pytest.raises(CwcliError) as exc:
+            jobs.start_detached("backup", {"project": "p"}, {}, request_id="op-3")
+
+        assert exc.value.code == "job.request_id_reused"
+
+    @pytest.mark.parametrize("bad", ["", "-x", "has space", "x" * 81, "a/b"])
+    def test_a_malformed_request_id_is_refused_before_anything_starts(self, fake_spawn, bad):
+        with pytest.raises(CwcliError) as exc:
+            jobs.start_detached("unlock", {"project": "p"}, {}, request_id=bad)
+
+        assert exc.value.code == "job.request_id_invalid" and fake_spawn == []
+
+    def test_secrets_reach_only_the_worker_environment(self, fake_spawn):
+        record, _ = jobs.start_detached(
+            "new-site",
+            {"project": "p", "site": "s.localhost"},
+            {"remember_generated_admin": True},
+            secret_values={"admin_password": "pw-in-env"},
+        )
+
+        assert "pw-in-env" not in json.dumps(record)
+        env = fake_spawn[0][1]["env"]
+        assert env["CWCLI_JOB_ADMIN_PASSWORD"] == "pw-in-env"

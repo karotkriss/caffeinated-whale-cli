@@ -54,6 +54,8 @@ const more = computed(() => [
   jobOption('Migrate site', 'lucide-database-zap', 'migrate'),
   jobOption('Run tests', 'lucide-flask-conical', 'run-tests'),
   jobOption('Complete setup wizard', 'lucide-list-checks', 'setup-wizard'),
+  // The password cwcli generated for this site (`axi new-site --generate-admin-password`).
+  ...(can('admin') ? [{ label: 'Show Administrator password', icon: 'lucide-key-round', onClick: showAdminPassword }] : []),
   menuOption('site.unlock', ctx.value),
   menuOption('bench.maintenance_off', { ...ctx.value, maintenance: health.value?.maintenance }, health.value),
   dangerGroup(['site.remove'], ctx.value),
@@ -75,6 +77,19 @@ async function checkUrl() {
   } finally {
     probe.value.loading = false
   }
+}
+// A site created with a generated Administrator password: cwcli kept it sealed on the
+// machine and shows it to an Admin here, on request only.
+const adminPassword = ref(null)
+async function showAdminPassword() {
+  try {
+    adminPassword.value = await getJson(`${apiBase(host)}/sites/admin-password?project=${encodeURIComponent(project)}&site=${encodeURIComponent(siteName)}`)
+  } catch (e) {
+    adminPassword.value = { error: e?.message || String(e) }
+  }
+}
+async function copyAdminPassword() {
+  await navigator.clipboard.writeText(adminPassword.value.password)
 }
 // Developer mode: the cache's answer at once (detail.dev_modes), then a live read
 // of the two config files; re-read when a dev-mode job for this site finishes.
@@ -157,6 +172,16 @@ const heroFacts = computed(() => [
   <div v-else class="space-y-8 px-3 pb-20 pt-5 sm:px-5">
     <HealthReasons v-if="running && !inst?.probe_error" :bench="health" :inst="inst" :ctx="ctx" :site="siteName" />
     <MaintenanceAlert v-if="running" :maintenance="health?.maintenance" :ctx="ctx" :site="siteName" />
+    <div v-if="adminPassword" class="flex items-center gap-3 rounded-6 border border-outline-gray-1 p-4" role="region" aria-label="Administrator password">
+      <div class="min-w-0 flex-1">
+        <div class="text-sm text-ink-gray-5">Administrator password</div>
+        <div v-if="adminPassword.error" class="mt-1.5 text-sm text-ink-red-6">{{ adminPassword.error }}</div>
+        <div v-else-if="adminPassword.kept" class="mt-1.5 break-all font-mono text-sm text-ink-gray-8">{{ adminPassword.password }}</div>
+        <div v-else class="mt-1.5 text-sm text-ink-gray-6">cwcli did not generate this site's password, so it keeps none.</div>
+      </div>
+      <Button v-if="adminPassword.kept" size="sm" variant="subtle" icon-left="lucide-copy" label="Copy" @click="copyAdminPassword" />
+      <Button size="sm" variant="ghost" icon="lucide-x" aria-label="Hide the password" @click="adminPassword = null" />
+    </div>
     <section class="grid gap-4 md:grid-cols-3">
       <div class="rounded-6 border border-outline-gray-1 p-4">
         <div class="flex items-center justify-between text-sm text-ink-gray-5">

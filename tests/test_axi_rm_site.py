@@ -39,7 +39,16 @@ def test_axi_backup_failure_exits_one_with_bench_s_own_error(monkeypatch, capsys
     monkeypatch.setattr(core_rm_site, "drop_site", _backup_failed)
 
     with pytest.raises(typer.Exit) as exc:
-        axi_mod.axi_rm_site("proj", "a.localhost", bench=None, db_root_password="123", yes=True)
+        axi_mod.axi_rm_site(
+            "proj",
+            "a.localhost",
+            bench=None,
+            db_root_password="123",
+            yes=True,
+            if_present=False,
+            detach=False,
+            request_id=None,
+        )
 
     assert exc.value.exit_code == 1
     out = capsys.readouterr().out
@@ -97,7 +106,14 @@ def test_axi_if_present_reports_an_absent_site_as_success(monkeypatch, capsys):
 
     with pytest.raises(typer.Exit) as exc:
         axi_mod.axi_rm_site(
-            "proj", "a.localhost", bench=None, db_root_password=None, yes=True, if_present=True
+            "proj",
+            "a.localhost",
+            bench=None,
+            db_root_password=None,
+            yes=True,
+            if_present=True,
+            detach=False,
+            request_id=None,
         )
 
     assert exc.value.exit_code == 0

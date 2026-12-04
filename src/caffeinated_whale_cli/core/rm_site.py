@@ -61,7 +61,7 @@ from pathlib import Path, PurePosixPath
 
 from ..utils import shared_home
 from ..utils.config_utils import cwcli_home
-from . import db_password, failure_causes, resolvers
+from . import db_password, failure_causes, resolvers, site_secrets
 from . import rm as core_rm
 from .envelope import Choice, Message, Result, Status
 from .errors import CwcliError, ErrorKind
@@ -573,4 +573,8 @@ def drop_site(
         db_root_password=db_root_password,
         on_event=emit,
     )
+    try:
+        site_secrets.forget(project_name, site)  # the dropped site's password is no use
+    except CwcliError as error:
+        warnings.append(Message("site_secrets.not_forgotten", error.message))
     return Result(status=dropped.status, data=dropped.data, warnings=[*warnings, *dropped.warnings])

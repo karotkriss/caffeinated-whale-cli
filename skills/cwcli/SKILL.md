@@ -100,6 +100,7 @@ Exit codes: **0** success (a completed operation, including one with warnings, a
   backups verify                   Re-run every check on a stored set; TOON. Exit 1 when a check fails.
   jobs list                        Every recorded job, newest first, with what it does and its state; TOON.
   jobs show                        One job's record and a page of its events; TOON.
+  jobs interrupt                   Ask a running job to stop through its command's cleanup path; emit its state as TOON.
   db-access check                  Which sites' database users would be refused from the container's current address.
   schedule list                    Every schedule with its next run, last result and the upcoming runs (7 days).
   schedule add                     Add a schedule (cron or once). Removals can never be scheduled.
