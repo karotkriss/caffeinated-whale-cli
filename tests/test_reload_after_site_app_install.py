@@ -488,3 +488,51 @@ class TestComposedCheckout:
         else:
             assert len(broke) == 1
             assert "a.localhost" in broke[0].text and "toolkit" in broke[0].text
+
+
+class TestKeptAdminPassword:
+    """A generated password is never stranded, and a site never shows another's."""
+
+    @pytest.fixture(autouse=True)
+    def store(self, tmp_path, monkeypatch):
+        from caffeinated_whale_cli.core import site_secrets
+
+        monkeypatch.setenv("CWCLI_HOME", str(tmp_path / "home"))
+        return site_secrets
+
+    def test_a_store_that_cannot_keep_it_refuses_before_the_site_exists(
+        self, world, container, monkeypatch, store  # noqa: F811
+    ):
+        new_site = _wire_new_site(monkeypatch, container)
+        store.store_path().parent.mkdir(parents=True)
+        store.store_path().write_text("{not json")
+        log = _bench(monkeypatch)
+
+        with pytest.raises(CwcliError) as exc:
+            _run_new_site(monkeypatch, container, new_site, log, keep_admin_password=True)
+
+        assert exc.value.code == "site_secrets.unreadable"
+        assert not [e for e in log if e.startswith("new_site ")]
+
+    def test_a_kept_password_is_the_one_the_site_was_created_with(
+        self, world, container, monkeypatch, store  # noqa: F811
+    ):
+        new_site = _wire_new_site(monkeypatch, container)
+
+        _run_new_site(
+            monkeypatch, container, new_site, _bench(monkeypatch), keep_admin_password=True
+        )
+
+        assert store.reveal("proj", "shop.localhost") == "a"
+
+    def test_recreating_the_site_with_a_given_password_forgets_an_earlier_kept_one(
+        self, world, container, monkeypatch, store  # noqa: F811
+    ):
+        new_site = _wire_new_site(monkeypatch, container)
+        store.remember(
+            "proj", "shop.localhost", store.seal("proj", "shop.localhost", "earlier-site-pw")
+        )
+
+        _run_new_site(monkeypatch, container, new_site, _bench(monkeypatch))
+
+        assert store.reveal("proj", "shop.localhost") is None

@@ -51,6 +51,7 @@ import docker
 
 from ..utils import bench_sites, db_utils, shared_home
 from ..utils.config_utils import PROJECTS_DIR, cwcli_home
+from . import site_secrets
 from .docker import (
     get_project_containers,
     get_project_networks,
@@ -1344,5 +1345,11 @@ def remove(
     ):
         emit(RmTrace(text=f"Clearing cache for '{project_name}'"))
         db_utils.clear_cache_for_project(project_name)
+        try:
+            site_secrets.forget(project_name)
+        except CwcliError as error:
+            warning = Message("site_secrets.not_forgotten", error.message)
+            warnings.append(warning)
+            emit(RmWarning(text=warning.text))
 
     return _result()

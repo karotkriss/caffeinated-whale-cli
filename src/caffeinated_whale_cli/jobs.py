@@ -503,7 +503,7 @@ def create_job(
     """Atomically admit and start one job within this user's UI daemon. ``origin``
     (which daemon port, page and client made it) is written into the spec so a job
     is attributable after the fact."""
-    with _CREATE_LOCK:
+    with _CREATE_LOCK, _requests_lock():
         return _create_job(
             verb,
             target,
@@ -629,8 +629,10 @@ _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$")
 
 @contextlib.contextmanager
 def _requests_lock():
-    """Serialize request-id lookups and creations across PROCESSES (``_CREATE_LOCK`` is
-    per process): two callers repeating one request at once must start one job."""
+    """Serialize job admission across PROCESSES (``_CREATE_LOCK`` is per process): the
+    web daemon and a command-line caller never both pass the one-job-per-instance
+    check, and two callers repeating one request at once start one job. Not
+    reentrant: take it once, around the whole admission."""
     directory = jobs_dir()
     directory.mkdir(parents=True, exist_ok=True, mode=shared_home.dir_mode(0o700))
     fd = os.open(directory / ".requests.lock", os.O_CREAT | os.O_RDWR, shared_home.file_mode(0o600))
@@ -680,24 +682,28 @@ def start_detached(
         )
     import getpass
 
-    origin = {"via": "axi", "account": getpass.getuser(), "role": "admin"}
+    origin: dict[str, Any] = {"via": "axi", "account": getpass.getuser()}
     if request_id is not None:
         origin["request_id"] = request_id
-    with _requests_lock():
+    with _CREATE_LOCK, _requests_lock():
         if request_id is not None:
             for record in list_jobs():
                 if (record.get("origin") or {}).get("request_id") == request_id:
-                    if record.get("verb") != verb:
+                    if (record.get("verb"), record.get("target"), record.get("args")) != (
+                        verb,
+                        _plain(target),
+                        _plain(args),
+                    ):
                         raise CwcliError(
                             ErrorKind.CONFLICT,
                             "job.request_id_reused",
                             f"Request id '{request_id}' already names job '{record['id']}', "
-                            f"a {record.get('verb')} job, not {verb}.",
+                            f"a {record.get('verb')} job with another target or arguments.",
                             hint="Use a new request id for a different operation.",
                             detail={"job_id": record["id"]},
                         )
                     return read_job(str(record["id"])), True
-        record = create_job(
+        record = _create_job(
             verb, target, args, consent=consent, secret_values=secret_values, origin=origin
         )
     return record, False

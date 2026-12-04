@@ -230,6 +230,46 @@ class TestIfPresent:
         assert any("drop-site" in str(c) for c in container.calls)
 
 
+class TestKeptAdminPassword:
+    """A gone site's kept Administrator password never outlives it, whichever path drops it."""
+
+    @pytest.fixture(autouse=True)
+    def kept(self, tmp_path, monkeypatch):
+        from caffeinated_whale_cli.core import site_secrets
+
+        monkeypatch.setenv("CWCLI_HOME", str(tmp_path / "home"))
+        site_secrets.remember("proj", SITE, site_secrets.seal("proj", SITE, "kept-pw"))
+        return site_secrets
+
+    def test_the_shared_drop_half_forgets_it(self, container, kept):
+        # rm-bench drops each site through these two halves, never through drop_site.
+        drop_dir = core_rm_site.backup_before_drop(container, "proj", BENCH, SITE)
+
+        core_rm_site.drop_backed_up_site(container, "proj", BENCH, SITE, drop_dir)
+
+        assert kept.reveal("proj", SITE) is None
+
+    def test_a_retry_that_finds_the_site_gone_forgets_it(self, container, kept):
+        container.site_dir_ok = False
+
+        result = core_rm_site.drop_site("proj", SITE, consent=True, if_present=True)
+
+        assert result.data.already_absent is True and kept.reveal("proj", SITE) is None
+
+    def test_a_store_that_cannot_forget_is_a_warning_not_a_failed_drop(
+        self, container, kept, monkeypatch
+    ):
+        def refuse(*_a, **_k):
+            raise CwcliError(ErrorKind.PRECONDITION, "site_secrets.unwritable", "read-only")
+
+        monkeypatch.setattr(kept, "forget", refuse)
+
+        result = core_rm_site.drop_site("proj", SITE, consent=True)
+
+        assert result.data.ok is True
+        assert "site_secrets.not_forgotten" in [w.code for w in result.warnings]
+
+
 # --------------------------------------------------------------------------- success
 
 

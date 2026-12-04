@@ -10,7 +10,8 @@ The store is ``<cwcli home>/site-admin-passwords.json`` (0600; 0660 to the cwcli
 group on a shared install), keyed by ``<project>/<site>``. Each password is sealed
 with AES-256-GCM under the same machine key as the integrations' secrets
 (``core.integrations.seal``), bound to its key, so a copied store is unreadable
-elsewhere and an entry cannot be moved to another site. Dropping the site forgets it.
+elsewhere and an entry cannot be moved to another site. Dropping the site, removing its
+instance, or creating it again without a kept password forgets it.
 """
 
 from __future__ import annotations
@@ -48,25 +49,37 @@ def _load() -> dict:
 
 def _save(data: dict) -> None:
     path = store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, shared_home.file_mode(0o600))
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1, sort_keys=True)
-    os.replace(tmp, path)
-    os.chmod(path, shared_home.file_mode(0o600))
-    shared_home.apply_group(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, shared_home.file_mode(0o600))
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=1, sort_keys=True)
+        os.replace(tmp, path)
+        os.chmod(path, shared_home.file_mode(0o600))
+        shared_home.apply_group(path)
+    except OSError as e:
+        raise CwcliError(
+            ErrorKind.PRECONDITION, "site_secrets.unwritable", f"Cannot write {path}: {e}"
+        ) from e
 
 
-def remember(project: str, site: str, password: str) -> None:
-    """Seal and keep ``site``'s Administrator password, replacing any earlier one."""
+def seal(project: str, site: str, password: str) -> str:
+    """Seal ``password`` for ``site`` and check the store reads, so a caller can refuse
+    BEFORE creating the site rather than lose a password nobody saw."""
+    _load()
+    return integrations.seal(password, f"site-admin-password:{_key(project, site)}")
+
+
+def remember(project: str, site: str, sealed: str) -> None:
+    """Keep ``site``'s Administrator password as :func:`seal` sealed it, replacing any
+    earlier one."""
     from .schedules import StoreLock
 
-    key = _key(project, site)
     with StoreLock(store_path()):
         data = _load()
-        data[key] = {
-            "sealed": integrations.seal(password, f"site-admin-password:{key}"),
+        data[_key(project, site)] = {
+            "sealed": sealed,
             "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
         _save(data)
@@ -85,14 +98,19 @@ def reveal(project: str, site: str) -> str | None:
     return integrations.unseal(str(entry["sealed"]), f"site-admin-password:{key}")
 
 
-def forget(project: str, site: str) -> None:
-    """Drop the kept password for ``site`` (a dropped site's password is no use)."""
+def forget(project: str, site: str | None = None) -> None:
+    """Drop the kept password for ``site``, or every one kept for ``project`` when
+    ``site`` is None (a dropped site's password is no use)."""
     from .schedules import StoreLock
 
-    key = _key(project, site)
     if not store_path().exists():
         return
     with StoreLock(store_path()):
         data = _load()
-        if data.pop(key, None) is not None:
-            _save(data)
+        kept = {
+            key: entry
+            for key, entry in data.items()
+            if not (key.startswith(f"{project}/") if site is None else key == _key(project, site))
+        }
+        if len(kept) != len(data):
+            _save(kept)

@@ -1940,6 +1940,51 @@ class TestStartDetached:
 
         assert exc.value.code == "job.request_id_reused"
 
+    def test_a_request_id_naming_the_same_verb_on_another_target_is_a_conflict(self, fake_spawn):
+        jobs.start_detached(
+            "new-site", {"project": "p", "site": "a.example.com"}, {}, request_id="op-4"
+        )
+
+        with pytest.raises(CwcliError) as exc:
+            jobs.start_detached(
+                "new-site", {"project": "p", "site": "b.example.com"}, {}, request_id="op-4"
+            )
+
+        assert exc.value.code == "job.request_id_reused" and len(fake_spawn) == 1
+
+    def test_a_command_line_job_never_runs_with_the_admin_role(self, fake_spawn, monkeypatch):
+        from caffeinated_whale_cli.core import publish
+
+        seen = {}
+
+        def publish_site(project, site, **kwargs):
+            seen.update(kwargs)
+            return Result(status=Status.OK, data={"ok": True})
+
+        monkeypatch.setattr(publish, "publish_site", publish_site)
+        record, _ = jobs.start_detached(
+            "publish-site", {"project": "p", "site": "erp.example.com"}, {}
+        )
+
+        jobs.run_job(record["id"])
+
+        assert seen["admin"] is False
+
+    def test_a_job_is_not_admitted_while_another_process_holds_the_admission_lock(self, fake_spawn):
+        import threading
+
+        done = []
+        with jobs._requests_lock():
+            worker = threading.Thread(
+                target=lambda: done.append(jobs.create_job("unlock", {"project": "p"}, {}))
+            )
+            worker.start()
+            worker.join(timeout=0.3)
+            assert worker.is_alive() and done == []
+        worker.join(timeout=5)
+
+        assert len(done) == 1 and len(fake_spawn) == 1
+
     @pytest.mark.parametrize("bad", ["", "-x", "has space", "x" * 81, "a/b"])
     def test_a_malformed_request_id_is_refused_before_anything_starts(self, fake_spawn, bad):
         with pytest.raises(CwcliError) as exc:

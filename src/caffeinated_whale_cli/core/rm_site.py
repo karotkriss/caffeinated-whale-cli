@@ -329,6 +329,16 @@ def backup_before_drop(
     return drop_dir
 
 
+def _forget_password(project_name: str, site: str) -> list[Message]:
+    """Forget a gone site's kept Administrator password; a store that cannot is a
+    warning, never a failed drop of a site that is already gone."""
+    try:
+        site_secrets.forget(project_name, site)
+    except CwcliError as error:
+        return [Message("site_secrets.not_forgotten", error.message)]
+    return []
+
+
 def drop_backed_up_site(
     container,
     project_name: str,
@@ -393,6 +403,7 @@ def drop_backed_up_site(
             f"{cause.text} {failed}" if cause else failed,
             detail={"output": tail} if tail else None,
         )
+    warnings.extend(_forget_password(project_name, site))
 
     archives_after = _archived_site_names(container, archive_root)
     source = (
@@ -548,7 +559,11 @@ def drop_site(
             ok=True,
             already_absent=True,
         )
-        return Result(status=Status.OK, data=absent, warnings=warnings)
+        return Result(
+            status=Status.OK,
+            data=absent,
+            warnings=[*warnings, *_forget_password(project_name, site)],
+        )
 
     if not consent:
         return Result(
@@ -573,8 +588,4 @@ def drop_site(
         db_root_password=db_root_password,
         on_event=emit,
     )
-    try:
-        site_secrets.forget(project_name, site)  # the dropped site's password is no use
-    except CwcliError as error:
-        warnings.append(Message("site_secrets.not_forgotten", error.message))
     return Result(status=dropped.status, data=dropped.data, warnings=[*warnings, *dropped.warnings])

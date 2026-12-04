@@ -109,7 +109,9 @@ def new_site(
 
     ``keep_admin_password`` seals the Administrator password on this machine as soon
     as ``bench new-site`` succeeds (``core.site_secrets``), for a password nobody
-    typed; a later step that fails still leaves it retrievable.
+    typed; a later step that fails still leaves it retrievable. A store that cannot
+    keep it refuses before anything is created. Without it, any password kept for an
+    earlier site of the same name is forgotten.
 
     ``reload=False`` skips the end-of-operation reload of a serving bench, for a
     caller (a restore drill, a transfer) whose own next step restarts the bench.
@@ -138,6 +140,7 @@ def new_site(
         if not APP_NAME_RE.match(a):
             raise CwcliError(ErrorKind.USAGE, "new_site.app_invalid", f"'{a}' is not an app name.")
     refs = core_apps.check_refs(refs, [*(fetch or []), *wanted], prefix="new_site")
+    sealed = site_secrets.seal(project, site, admin_password) if keep_admin_password else None
 
     container = core_docker.get_frappe_container(project)
     state = resolvers.resolve_container_state(project, container, offer_choice=True)
@@ -287,8 +290,13 @@ def new_site(
         emit(InitStepStart(phase="new_site", item=site, message=f"Creating site {site}"))
         _run_exec(container, cmd, phase="new_site", emit=emit, environment=env, collect=True)
         emit(InitStepEnd(phase="new_site"))
-        if keep_admin_password:
-            site_secrets.remember(project, site, admin_password)
+        if sealed is not None:
+            site_secrets.remember(project, site, sealed)
+        else:
+            try:
+                site_secrets.forget(project, site)
+            except CwcliError as error:
+                warnings.append(Message("site_secrets.not_forgotten", error.message))
         # Steering 041: Frappe scopes the new database user to the container's CURRENT
         # address; widen it to '%' now, so a restart that changes the IP cannot lock
         # the site out. A failure here is a warning, never a failed creation.

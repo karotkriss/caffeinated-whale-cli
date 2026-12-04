@@ -414,7 +414,9 @@ def test_a_kept_admin_password_is_shown_to_an_admin_only(daemon):
     """A site's generated Administrator password is an Admin's read alone."""
     from caffeinated_whale_cli.core import site_secrets
 
-    site_secrets.remember("p", "erp.example.com", "kept-pw-123")
+    site_secrets.remember(
+        "p", "erp.example.com", site_secrets.seal("p", "erp.example.com", "kept-pw-123")
+    )
     path = "/api/v1/sites/admin-password?project=p&site=erp.example.com"
     for who, pw in (("vic", "vic-pw"), ("otto", "otto-pw")):
         _, _, cookie = _sign_in(daemon, who, pw)
