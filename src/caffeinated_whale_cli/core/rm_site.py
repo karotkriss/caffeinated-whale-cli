@@ -262,6 +262,23 @@ def _has_verified_dump(backups_dir: Path) -> bool:
         return False
 
 
+def _ensure_dir_mode(path: Path, mode: int) -> None:
+    """Give ``path`` ``mode`` when it lacks it and this user owns it.
+
+    On a shared install the instance's archive folder is created by whichever group
+    member dropped a site first. Only its owner may chmod it, while every member may
+    create inside it (it is setgid group-writable), so a folder another member owns
+    is used as it is rather than failing the drop. A folder this user cannot write
+    into still fails at the ``mkdir`` inside it.
+    """
+    info = path.stat()
+    if info.st_mode & 0o7777 == mode:
+        return
+    if hasattr(os, "getuid") and info.st_uid != os.getuid():
+        return
+    path.chmod(mode)
+
+
 def backup_before_drop(
     container,
     project_name: str,
@@ -291,7 +308,7 @@ def backup_before_drop(
         # Never exist_ok: the failure cleanup below may only ever remove this run's own dir.
         drop_dir.mkdir(mode=shared_home.dir_mode(0o700))
         for d in (sites_dir, drop_dir):
-            d.chmod(shared_home.dir_mode(0o700))
+            _ensure_dir_mode(d, shared_home.dir_mode(0o700))
             shared_home.apply_group(d)
     except OSError as e:
         raise CwcliError(

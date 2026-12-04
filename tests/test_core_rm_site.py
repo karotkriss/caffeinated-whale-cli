@@ -289,6 +289,45 @@ class TestKeptAdminPassword:
         assert "site_secrets.not_forgotten" in [w.code for w in result.warnings]
 
 
+class TestSharedArchiveFolder:
+    """On a shared install the instance's archive folder belongs to whichever member
+    dropped a site first; only that owner may chmod it, but every member may create in it."""
+
+    def test_a_group_writable_folder_another_member_owns_is_used_as_it_is(
+        self, container, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("CWCLI_HOME", str(tmp_path / "home"))
+        sites_dir = tmp_path / "archive" / "proj_dropped_sites"
+        sites_dir.mkdir(parents=True)
+        sites_dir.chmod(0o775)
+        real_chmod = Path.chmod
+
+        def chmod(self, mode, *args, **kwargs):
+            if self == sites_dir:  # what the kernel answers a non-owner
+                raise PermissionError(1, "Operation not permitted", str(self))
+            return real_chmod(self, mode, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "chmod", chmod)
+        # Another member created the folder: it is not this user's.
+        monkeypatch.setattr(core_rm_site.os, "getuid", lambda: sites_dir.stat().st_uid + 1)
+
+        result = core_rm_site.drop_site("proj", SITE, consent=True)
+
+        assert result.status is Status.OK and result.data.ok is True
+        assert sites_dir.stat().st_mode & 0o777 == 0o775
+        assert [p for p in sites_dir.iterdir() if p.name.startswith(f"{SITE}_")]
+
+    def test_a_folder_this_user_owns_still_gets_its_mode(self, container, tmp_path, monkeypatch):
+        monkeypatch.setenv("CWCLI_HOME", str(tmp_path / "home"))
+        sites_dir = tmp_path / "archive" / "proj_dropped_sites"
+        sites_dir.mkdir(parents=True)
+        sites_dir.chmod(0o755)
+
+        core_rm_site.drop_site("proj", SITE, consent=True)
+
+        assert sites_dir.stat().st_mode & 0o777 == 0o700
+
+
 # --------------------------------------------------------------------------- success
 
 
