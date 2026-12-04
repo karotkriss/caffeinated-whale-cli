@@ -140,7 +140,7 @@ def test_a_detached_site_with_a_generated_password_then_a_detached_drop(running_
 
         # The kept password is real: Frappe accepts it for Administrator. It was never
         # on any document a caller read.
-        password = site_secrets.reveal(inst.name, site)
+        password = site_secrets.reveal(inst.name, inst.bench, site)
         assert password and password not in start.stdout + again.stdout + document
         code, out = harness.exec_in_frappe(
             inst.name,
@@ -164,7 +164,7 @@ def test_a_detached_site_with_a_generated_password_then_a_detached_drop(running_
         dropped = _wait_terminal(_top(drop.stdout)["job"])
         assert _top(dropped)["state"] == "succeeded", dropped
         assert not _site_exists(inst, site)
-        assert site_secrets.reveal(inst.name, site) is None
+        assert site_secrets.reveal(inst.name, inst.bench, site) is None
     finally:
         if _site_exists(inst, site):
             harness.run_cwcli("axi", "rm-site", inst.name, site, "--yes", timeout=600)

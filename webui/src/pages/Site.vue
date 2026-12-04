@@ -83,7 +83,8 @@ async function checkUrl() {
 const adminPassword = ref(null)
 async function showAdminPassword() {
   try {
-    adminPassword.value = await getJson(`${apiBase(host)}/sites/admin-password?project=${encodeURIComponent(project)}&site=${encodeURIComponent(siteName)}`)
+    const q = new URLSearchParams({ project, bench_path: bench.value?.path || '', site: siteName })
+    adminPassword.value = await getJson(`${apiBase(host)}/sites/admin-password?${q}`)
   } catch (e) {
     adminPassword.value = { error: e?.message || String(e) }
   }

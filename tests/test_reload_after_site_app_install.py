@@ -523,7 +523,7 @@ class TestKeptAdminPassword:
             monkeypatch, container, new_site, _bench(monkeypatch), keep_admin_password=True
         )
 
-        assert store.reveal("proj", "shop.localhost") == "a"
+        assert store.reveal("proj", BENCH, "shop.localhost") == "a"
 
     def test_a_store_that_cannot_be_written_refuses_before_the_site_exists(
         self, world, container, monkeypatch, store  # noqa: F811

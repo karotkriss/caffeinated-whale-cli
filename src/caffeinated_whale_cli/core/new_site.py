@@ -139,7 +139,6 @@ def new_site(
         if not APP_NAME_RE.match(a):
             raise CwcliError(ErrorKind.USAGE, "new_site.app_invalid", f"'{a}' is not an app name.")
     refs = core_apps.check_refs(refs, [*(fetch or []), *wanted], prefix="new_site")
-    sealed = site_secrets.seal(project, site, admin_password) if keep_admin_password else None
 
     container = core_docker.get_frappe_container(project)
     state = resolvers.resolve_container_state(project, container, offer_choice=True)
@@ -161,6 +160,11 @@ def new_site(
     assert bench_path is not None
     resolvers.validate_bench_path(bench_path)
     resolvers.require_bench_dir(container, bench_path)
+    sealed = (
+        site_secrets.seal(project, bench_path, site, admin_password)
+        if keep_admin_password
+        else None
+    )
 
     if _directory_exists(container, f"{bench_path}/sites/{site}"):
         raise CwcliError(
@@ -290,7 +294,7 @@ def new_site(
         _run_exec(container, cmd, phase="new_site", emit=emit, environment=env, collect=True)
         emit(InitStepEnd(phase="new_site"))
         if sealed is not None:
-            site_secrets.remember(project, site, sealed)
+            site_secrets.remember(project, bench_path, site, sealed)
         # Steering 041: Frappe scopes the new database user to the container's CURRENT
         # address; widen it to '%' now, so a restart that changes the IP cannot lock
         # the site out. A failure here is a warning, never a failed creation.

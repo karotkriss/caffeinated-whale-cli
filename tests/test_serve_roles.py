@@ -414,10 +414,10 @@ def test_a_kept_admin_password_is_shown_to_an_admin_only(daemon):
     """A site's generated Administrator password is an Admin's read alone."""
     from caffeinated_whale_cli.core import site_secrets
 
-    site_secrets.remember(
-        "p", "erp.example.com", site_secrets.seal("p", "erp.example.com", "kept-pw-123")
-    )
-    path = "/api/v1/sites/admin-password?project=p&site=erp.example.com"
+    bench = "/workspace/frappe-bench"
+    sealed = site_secrets.seal("p", bench, "erp.example.com", "kept-pw-123")
+    site_secrets.remember("p", bench, "erp.example.com", sealed)
+    path = f"/api/v1/sites/admin-password?project=p&bench_path={bench}&site=erp.example.com"
     for who, pw in (("vic", "vic-pw"), ("otto", "otto-pw")):
         _, _, cookie = _sign_in(daemon, who, pw)
         status, body, _ = _req(daemon, path, cookie=cookie)
@@ -432,6 +432,11 @@ def test_a_kept_admin_password_is_shown_to_an_admin_only(daemon):
         "kept": True,
         "password": "kept-pw-123",
     }
-    other = "/api/v1/sites/admin-password?project=p&site=other.example.com"
-    status, body, _ = _req(daemon, other, cookie=cookie)
-    assert status == 200 and body["data"]["kept"] is False and body["data"]["password"] is None
+    for other in (
+        f"/api/v1/sites/admin-password?project=p&bench_path={bench}&site=other.example.com",
+        "/api/v1/sites/admin-password?project=p&bench_path=/workspace/b2&site=erp.example.com",
+    ):
+        status, body, _ = _req(daemon, other, cookie=cookie)
+        assert status == 200 and body["data"]["kept"] is False and body["data"]["password"] is None
+    no_bench = "/api/v1/sites/admin-password?project=p&site=erp.example.com"
+    assert _req(daemon, no_bench, cookie=cookie)[0] == 400

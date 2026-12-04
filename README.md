@@ -3318,7 +3318,9 @@ Only one job changes an instance at a time, so a second one is `job.project_busy
 
 `cwcli axi new-site ... --generate-admin-password` is for a caller that must never hold the site's Administrator password, such as one whose command lines are logged.
 cwcli makes a strong password, gives it to `bench new-site` through the environment, and keeps it sealed on this machine (AES-256-GCM, under the same key as the integrations' secrets) instead of printing it; the report says `admin_password_kept: true`.
-An Admin reads it on the web UI's site page (More actions > Show Administrator password); dropping the site forgets it.
+An Admin reads it on the web UI's site page (More actions > Show Administrator password).
+Dropping the site, or removing the instance with its volumes, forgets it, and so does a restore that sets a new Administrator password.
+Cloning or moving the site carries it to the copy.
 
 `cwcli axi publish <project> <site> [--bench]` publishes a site at its own name, the same steps as the web UI's Publish site: the DNS record through Cloudflare DNS, the proxy host and its Let's Encrypt certificate through Nginx Proxy Manager, then a check that `https://<site>/api/method/ping` answers.
 It uses the integrations that are on (Settings > Integrations); with neither on it refuses, exit 1.

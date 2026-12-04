@@ -38,7 +38,7 @@ from ..utils import db_utils, shared_home
 from ..utils.config_utils import PROJECTS_DIR, cwcli_home
 from . import docker as core_docker
 from . import inspect as core_inspect
-from . import resolvers
+from . import resolvers, site_secrets
 from . import restore as core_restore
 from .envelope import Message, Result, Status
 from .errors import CwcliError, ErrorKind
@@ -1439,6 +1439,14 @@ def restore_set(
     )
     if apply.status is Status.NEEDS_CHOICE or apply.data is None:
         return Result(status=apply.status, choice=apply.choice, warnings=apply.warnings)
+    warnings = list(apply.warnings)
+    source = (bset.project, bset.bench_path, bset.site)
+    target = (project, plan.bench_path, plan.site)
+    if not admin_password and bset.bench_path and source != target:
+        try:
+            site_secrets.carry(source, target)
+        except CwcliError as error:
+            warnings.append(Message("site_secrets.not_carried", error.message))
     merged = False
     if config_mode == "carry":
         merged = core_restore.merge_site_config(plan, on_event=emit)
@@ -1461,4 +1469,4 @@ def restore_set(
         report=asdict(apply.data),
     )
     ok = migrate_ok and all(c.ok for c in checks)
-    return Result(status=Status.OK if ok else Status.WARNING, data=report, warnings=apply.warnings)
+    return Result(status=Status.OK if ok else Status.WARNING, data=report, warnings=warnings)

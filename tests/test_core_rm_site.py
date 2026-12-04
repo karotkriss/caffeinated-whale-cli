@@ -238,7 +238,9 @@ class TestKeptAdminPassword:
         from caffeinated_whale_cli.core import site_secrets
 
         monkeypatch.setenv("CWCLI_HOME", str(tmp_path / "home"))
-        site_secrets.remember("proj", SITE, site_secrets.seal("proj", SITE, "kept-pw"))
+        site_secrets.remember(
+            "proj", BENCH, SITE, site_secrets.seal("proj", BENCH, SITE, "kept-pw")
+        )
         return site_secrets
 
     def test_the_shared_drop_half_forgets_it(self, container, kept):
@@ -247,7 +249,18 @@ class TestKeptAdminPassword:
 
         core_rm_site.drop_backed_up_site(container, "proj", BENCH, SITE, drop_dir)
 
-        assert kept.reveal("proj", SITE) is None
+        assert kept.reveal("proj", BENCH, SITE) is None
+
+    def test_dropping_a_site_keeps_a_same_named_sites_password_on_another_bench(
+        self, container, kept
+    ):
+        other = "/workspace/other-bench"
+        kept.remember("proj", other, SITE, kept.seal("proj", other, SITE, "other-pw"))
+
+        core_rm_site.drop_site("proj", SITE, consent=True)
+
+        assert kept.reveal("proj", BENCH, SITE) is None
+        assert kept.reveal("proj", other, SITE) == "other-pw"
 
     def test_a_site_absent_from_the_named_bench_keeps_the_password(self, container, kept):
         # The key names no bench: the site may still be live on another bench.
@@ -255,7 +268,7 @@ class TestKeptAdminPassword:
 
         result = core_rm_site.drop_site("proj", SITE, consent=True, if_present=True)
 
-        assert result.data.already_absent is True and kept.reveal("proj", SITE) == "kept-pw"
+        assert result.data.already_absent is True and kept.reveal("proj", BENCH, SITE) == "kept-pw"
 
     def test_a_store_that_cannot_forget_is_a_warning_not_a_failed_drop(
         self, container, kept, monkeypatch

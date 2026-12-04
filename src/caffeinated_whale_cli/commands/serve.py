@@ -761,14 +761,18 @@ class _Handler(BaseHTTPRequestHandler):
         from ..core import site_secrets
 
         project = (query.get("project") or [""])[0]
+        bench_path = (query.get("bench_path") or [""])[0]
         site = (query.get("site") or [""])[0]
-        if not project or not site:
+        if not project or not bench_path or not site:
             self._send_error(
-                400, ErrorKind.USAGE.value, "site.required", "Name the project and the site."
+                400,
+                ErrorKind.USAGE.value,
+                "site.required",
+                "Name the project, the bench path and the site.",
             )
             return
         try:
-            password = site_secrets.reveal(project, site)
+            password = site_secrets.reveal(project, bench_path, site)
         except CwcliError as error:
             self._send_error(500, error.kind.value, error.code, error.message)
             return

@@ -6,9 +6,11 @@ is a script so the pty path and the ticket parse run for real."""
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import os
 import stat
+import types
 from pathlib import Path
 
 import pytest
@@ -445,32 +447,74 @@ def kept(tmp_path, monkeypatch):
     return site_secrets
 
 
-def test_a_move_keeps_the_sources_kept_password_for_the_copy(composed, kept):
-    kept.remember("p", "a.localhost", kept.seal("p", "a.localhost", "generated-pw"))
+@pytest.fixture
+def restorable(home, monkeypatch):
+    """``restore_set`` for real over a stubbed restore core: the target resolves to
+    ``/w/target-bench``."""
+    from caffeinated_whale_cli.core import restore as core_restore
 
-    r = transfer.transfer_sites(
-        "p",
-        [("a.localhost", "b.localhost")],
-        mode="move",
-        target_project="q",
-        admin_password="x",
-        mariadb_root_password="root",
-        consent=True,
+    def plan(project, *, site, bench, bench_path, downloaded_files, on_event):
+        return Result(
+            status=Status.OK,
+            data=types.SimpleNamespace(
+                project_name=project, bench_path="/w/target-bench", site=site
+            ),
+        )
+
+    monkeypatch.setattr(core_restore, "receive_plan", plan)
+    monkeypatch.setattr(core_restore, "snapshot_site_config", lambda *a, **k: None)
+    monkeypatch.setattr(
+        core_restore, "restore_apply", lambda *a, **k: Result(status=Status.OK, data=_restored())
+    )
+    monkeypatch.setattr(core_restore, "merge_site_config", lambda *a, **k: True)
+    monkeypatch.setattr(core_restore, "run_migrate_and_restart", lambda *a, **k: True)
+    monkeypatch.setattr(core_restore, "post_checks", lambda *a, **k: [])
+    return home
+
+
+def _source_set(home, monkeypatch):
+    bset = _set(home, "p", "a.localhost")
+    monkeypatch.setattr(
+        store, "find_set", lambda key: dataclasses.replace(bset, bench_path="/w/src")
+    )
+    return bset
+
+
+def test_restoring_another_sites_set_carries_its_kept_password(restorable, kept, monkeypatch):
+    bset = _source_set(restorable, monkeypatch)
+    kept.remember("p", "/w/src", "a.localhost", kept.seal("p", "/w/src", "a.localhost", "gen-pw"))
+
+    r = store.restore_set(
+        bset.key, project="q", site="b.localhost", mariadb_root_password="root", consent=True
     )
 
-    assert r.data.ok
-    assert kept.reveal("q", "b.localhost") == "generated-pw"
+    assert r.data.restored and r.warnings == []
+    assert kept.reveal("q", "/w/target-bench", "b.localhost") == "gen-pw"
 
 
-def test_an_overwritten_target_forgets_a_kept_password_the_copy_replaced(composed, kept):
-    kept.remember("p", "exists.localhost", kept.seal("p", "exists.localhost", "old-pw"))
+def test_restoring_over_a_site_forgets_a_kept_password_the_set_does_not_carry(
+    restorable, kept, monkeypatch
+):
+    bset = _source_set(restorable, monkeypatch)
+    target = ("q", "/w/target-bench", "b.localhost")
+    kept.remember(*target, kept.seal(*target, "old-pw"))
 
-    r = transfer.transfer_sites(
-        "p",
-        [("a.localhost", "exists.localhost")],
-        admin_password="x",
-        mariadb_root_password="root",
-        consent=True,
+    store.restore_set(
+        bset.key, project="q", site="b.localhost", mariadb_root_password="root", consent=True
     )
 
-    assert r.data.ok and kept.reveal("p", "exists.localhost") is None
+    assert kept.reveal(*target) is None
+
+
+def test_a_password_store_that_cannot_be_read_is_a_warning_not_a_failed_restore(
+    restorable, kept, monkeypatch
+):
+    bset = _source_set(restorable, monkeypatch)
+    kept.store_path().parent.mkdir(parents=True)
+    kept.store_path().write_text("{not json")
+
+    r = store.restore_set(
+        bset.key, project="q", site="b.localhost", mariadb_root_password="root", consent=True
+    )
+
+    assert r.data.restored and [w.code for w in r.warnings] == ["site_secrets.not_carried"]

@@ -17,40 +17,43 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _keep(project, site, password):
-    site_secrets.remember(project, site, site_secrets.seal(project, site, password))
+BENCH = "/workspace/frappe-bench"
+
+
+def _keep(project, site, password, bench=BENCH):
+    site_secrets.remember(project, bench, site, site_secrets.seal(project, bench, site, password))
 
 
 def test_a_kept_password_reads_back_and_is_not_on_disk_in_clear():
     _keep("proj", "erp.example.com", "Zq-generated-pw")
 
-    assert site_secrets.reveal("proj", "erp.example.com") == "Zq-generated-pw"
+    assert site_secrets.reveal("proj", BENCH, "erp.example.com") == "Zq-generated-pw"
     raw = site_secrets.store_path().read_text()
     assert "Zq-generated-pw" not in raw
     assert stat.S_IMODE(site_secrets.store_path().stat().st_mode) == 0o600
 
 
 def test_an_unknown_site_has_none():
-    assert site_secrets.reveal("proj", "nope.example.com") is None
+    assert site_secrets.reveal("proj", BENCH, "nope.example.com") is None
 
 
 def test_forgetting_removes_it_and_is_safe_to_repeat():
     _keep("proj", "erp.example.com", "pw")
 
-    site_secrets.forget("proj", "erp.example.com")
-    site_secrets.forget("proj", "erp.example.com")
+    site_secrets.forget("proj", BENCH, "erp.example.com")
+    site_secrets.forget("proj", BENCH, "erp.example.com")
 
-    assert site_secrets.reveal("proj", "erp.example.com") is None
+    assert site_secrets.reveal("proj", BENCH, "erp.example.com") is None
 
 
 def test_a_sealed_entry_moved_to_another_site_does_not_open():
     _keep("proj", "a.example.com", "pw-a")
     data = json.loads(site_secrets.store_path().read_text())
-    data["proj/b.example.com"] = data["proj/a.example.com"]
+    data[f"proj|{BENCH}|b.example.com"] = data[f"proj|{BENCH}|a.example.com"]
     site_secrets.store_path().write_text(json.dumps(data))
 
     with pytest.raises(CwcliError):
-        site_secrets.reveal("proj", "b.example.com")
+        site_secrets.reveal("proj", BENCH, "b.example.com")
 
 
 def test_forgetting_a_project_drops_only_that_projects_passwords():
@@ -58,18 +61,18 @@ def test_forgetting_a_project_drops_only_that_projects_passwords():
     _keep("proj", "b.example.com", "pw-b")
     _keep("proj2", "a.example.com", "pw-other")
 
-    site_secrets.forget("proj")
+    site_secrets.forget_project("proj")
 
-    assert site_secrets.reveal("proj", "a.example.com") is None
-    assert site_secrets.reveal("proj", "b.example.com") is None
-    assert site_secrets.reveal("proj2", "a.example.com") == "pw-other"
+    assert site_secrets.reveal("proj", BENCH, "a.example.com") is None
+    assert site_secrets.reveal("proj", BENCH, "b.example.com") is None
+    assert site_secrets.reveal("proj2", BENCH, "a.example.com") == "pw-other"
 
 
 def test_a_corrupt_store_refuses_to_seal_before_anything_is_kept():
     site_secrets.store_path().write_text("{not json")
 
     with pytest.raises(CwcliError) as exc:
-        site_secrets.seal("proj", "erp.example.com", "pw")
+        site_secrets.seal("proj", BENCH, "erp.example.com", "pw")
 
     assert exc.value.code == "site_secrets.unreadable"
 
@@ -82,6 +85,27 @@ def test_a_store_that_cannot_be_written_is_a_typed_error(monkeypatch):
 
     monkeypatch.setattr(site_secrets.os, "replace", refuse)
     with pytest.raises(CwcliError) as exc:
-        site_secrets.forget("proj", "erp.example.com")
+        site_secrets.forget("proj", BENCH, "erp.example.com")
 
     assert exc.value.code == "site_secrets.unwritable"
+
+
+def test_same_named_sites_on_two_benches_keep_their_own_passwords():
+    _keep("proj", "erp.localhost", "bench-0-pw", bench="/workspace/bench-0")
+    _keep("proj", "erp.localhost", "bench-1-pw", bench="/workspace/bench-1")
+
+    site_secrets.forget("proj", "/workspace/bench-1", "erp.localhost")
+
+    assert site_secrets.reveal("proj", "/workspace/bench-0", "erp.localhost") == "bench-0-pw"
+    assert site_secrets.reveal("proj", "/workspace/bench-1", "erp.localhost") is None
+
+
+def test_carrying_copies_the_source_password_or_forgets_a_stale_target():
+    _keep("proj", "a.localhost", "a-pw")
+    _keep("q", "b.localhost", "stale-b-pw")
+
+    site_secrets.carry(("proj", BENCH, "a.localhost"), ("q", BENCH, "b.localhost"))
+    assert site_secrets.reveal("q", BENCH, "b.localhost") == "a-pw"
+
+    site_secrets.carry(("proj", BENCH, "none.localhost"), ("q", BENCH, "b.localhost"))
+    assert site_secrets.reveal("q", BENCH, "b.localhost") is None

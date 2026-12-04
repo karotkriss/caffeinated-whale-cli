@@ -1347,7 +1347,7 @@ def remove(
         db_utils.clear_cache_for_project(project_name)
         if remove_volumes:
             try:
-                site_secrets.forget(project_name)
+                site_secrets.forget_project(project_name)
             except CwcliError as error:
                 warning = Message("site_secrets.not_forgotten", error.message)
                 warnings.append(warning)
