@@ -16,6 +16,7 @@ faked at the supervisord and HTTP boundary), is:
 
 from __future__ import annotations
 
+import os
 import types
 
 import pytest
@@ -525,6 +526,9 @@ class TestKeptAdminPassword:
 
         assert store.reveal("proj", BENCH, "shop.localhost") == "a"
 
+    @pytest.mark.skipif(
+        hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes a read-only file"
+    )
     def test_a_store_that_cannot_be_written_refuses_before_the_site_exists(
         self, world, container, monkeypatch, store  # noqa: F811
     ):
