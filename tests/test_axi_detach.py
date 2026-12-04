@@ -177,3 +177,21 @@ def test_interrupt_reports_the_state_it_left(monkeypatch):
 
     assert result.exit_code == 0
     assert "state: interrupting" in result.stdout and "interrupt_requested: true" in result.stdout
+
+
+def test_a_detached_apps_update_keeps_the_checks_the_blocking_verb_keeps(started, monkeypatch):
+    seen = {}
+
+    def update(project, apps, **kwargs):
+        seen.update(kwargs)
+        return Result(status=Status.OK, data={"ok": True})
+
+    monkeypatch.setattr(job_store.core_update, "update", update)
+    result = _invoke("apps", "update", "p", "erpnext", "--no-preflight", "--no-recache", "--detach")
+    assert result.exit_code == 0, result.output
+    (call,) = started
+
+    job_store._dispatch("apps-update", call["target"], call["args"], False, {}, lambda _e: None)
+
+    assert seen["preflight"] is False and seen["dependency_checks"] is True
+    assert seen["no_recache"] is True

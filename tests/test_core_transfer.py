@@ -435,3 +435,42 @@ def test_import_refuses_a_tar_that_escapes_its_directory(home, tmp_path):
     with pytest.raises(CwcliError) as e:
         transfer.import_tar(bad)
     assert e.value.code == "transfer.tar_unsafe"
+
+
+@pytest.fixture
+def kept(tmp_path, monkeypatch):
+    from caffeinated_whale_cli.core import site_secrets
+
+    monkeypatch.setenv("CWCLI_HOME", str(tmp_path / "home"))
+    return site_secrets
+
+
+def test_a_move_keeps_the_sources_kept_password_for_the_copy(composed, kept):
+    kept.remember("p", "a.localhost", kept.seal("p", "a.localhost", "generated-pw"))
+
+    r = transfer.transfer_sites(
+        "p",
+        [("a.localhost", "b.localhost")],
+        mode="move",
+        target_project="q",
+        admin_password="x",
+        mariadb_root_password="root",
+        consent=True,
+    )
+
+    assert r.data.ok
+    assert kept.reveal("q", "b.localhost") == "generated-pw"
+
+
+def test_an_overwritten_target_forgets_a_kept_password_the_copy_replaced(composed, kept):
+    kept.remember("p", "exists.localhost", kept.seal("p", "exists.localhost", "old-pw"))
+
+    r = transfer.transfer_sites(
+        "p",
+        [("a.localhost", "exists.localhost")],
+        admin_password="x",
+        mariadb_root_password="root",
+        consent=True,
+    )
+
+    assert r.data.ok and kept.reveal("p", "exists.localhost") is None

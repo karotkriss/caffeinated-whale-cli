@@ -123,6 +123,23 @@ class TestStatusMapping:
         assert site_secrets.reveal("proj", "erp.example.com") is None
         assert site_secrets.reveal("other", "erp.example.com") == "other-pw"
 
+    def test_a_removal_that_keeps_the_volumes_keeps_the_kept_admin_passwords(
+        self, cwcli_home, monkeypatch
+    ):
+        from caffeinated_whale_cli.core import site_secrets
+
+        monkeypatch.setenv("CWCLI_HOME", str(cwcli_home / "home"))
+        site_secrets.remember(
+            "proj", "erp.example.com", site_secrets.seal("proj", "erp.example.com", "proj-pw")
+        )
+        _make_project_dir(cwcli_home / "projects", "proj")
+        _wire(monkeypatch, [_make_container()], [_make_volume("proj_sites")])
+
+        result = core_rm.remove("proj", remove_volumes=False, no_backup=True)
+
+        assert result.data.failures == []
+        assert site_secrets.reveal("proj", "erp.example.com") == "proj-pw"
+
     def test_not_found_is_warning_found_false(self, cwcli_home, monkeypatch):
         _wire(monkeypatch, [], [])  # no containers, no volumes, no dir
         result = core_rm.remove("ghost", remove_volumes=True, no_backup=True)

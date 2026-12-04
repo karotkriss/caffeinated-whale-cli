@@ -2379,6 +2379,8 @@ def axi_apps_update(
                 "skip_requirements": skip_requirements,
                 "force": force,
                 "no_preflight": no_preflight,
+                "dependency_checks": True,
+                "no_recache": no_recache,
                 "fix_branches": fix_branches,
                 "with_deps": with_deps is True,
                 "dep_sources": _axi_dep_sources(dep_source),

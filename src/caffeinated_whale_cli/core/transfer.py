@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from ..utils import shared_home
-from . import backup_store
+from . import backup_store, site_secrets
 from . import new_site as core_new_site
 from . import rm_site as core_rm_site
 from .backup_store import StoreNotice, StoreStep
@@ -389,6 +389,7 @@ def transfer_sites(
                     f"{dst} did not come up from the set; the source {src} is left untouched.",
                 )
             item.restored = True
+            _carry_kept_password(project, src, tproject, dst)
             if mode == "move":
                 emit(
                     StoreStep("drop", f"Dropping the source {src} (its archive goes to the store)")
@@ -422,6 +423,17 @@ def transfer_sites(
             )
             break
     return Result(status=Status.OK if report.ok else Status.WARNING, data=report)
+
+
+def _carry_kept_password(project: str, src: str, tproject: str, dst: str) -> None:
+    """``dst`` now holds ``src``'s database and so its Administrator password: keep the
+    password cwcli kept for ``src`` under ``dst`` too (before a move drops ``src`` and
+    forgets it), and forget any ``dst`` kept that no longer opens it."""
+    kept = site_secrets.reveal(project, src)
+    if kept is None:
+        site_secrets.forget(tproject, dst)
+    else:
+        site_secrets.remember(tproject, dst, site_secrets.seal(tproject, dst, kept))
 
 
 def _bench_key(project: str, bench: str | None) -> str:

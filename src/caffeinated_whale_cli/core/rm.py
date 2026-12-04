@@ -1345,11 +1345,12 @@ def remove(
     ):
         emit(RmTrace(text=f"Clearing cache for '{project_name}'"))
         db_utils.clear_cache_for_project(project_name)
-        try:
-            site_secrets.forget(project_name)
-        except CwcliError as error:
-            warning = Message("site_secrets.not_forgotten", error.message)
-            warnings.append(warning)
-            emit(RmWarning(text=warning.text))
+        if remove_volumes:
+            try:
+                site_secrets.forget(project_name)
+            except CwcliError as error:
+                warning = Message("site_secrets.not_forgotten", error.message)
+                warnings.append(warning)
+                emit(RmWarning(text=warning.text))
 
     return _result()

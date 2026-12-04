@@ -10,8 +10,8 @@ The store is ``<cwcli home>/site-admin-passwords.json`` (0600; 0660 to the cwcli
 group on a shared install), keyed by ``<project>/<site>``. Each password is sealed
 with AES-256-GCM under the same machine key as the integrations' secrets
 (``core.integrations.seal``), bound to its key, so a copied store is unreadable
-elsewhere and an entry cannot be moved to another site. Dropping the site or removing
-its instance forgets it.
+elsewhere and an entry cannot be moved to another site. Dropping the site, or removing
+its instance with its volumes, forgets it; moving or copying it carries it along.
 """
 
 from __future__ import annotations
