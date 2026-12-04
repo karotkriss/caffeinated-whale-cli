@@ -355,6 +355,17 @@ def _seal(value: str, aad: str) -> str:
     return "v1:" + base64.b64encode(nonce + sealed).decode("ascii")
 
 
+def seal(value: str, aad: str) -> str:
+    """Seal ``value`` with this machine's integrations key, bound to ``aad``; for another
+    store that keeps a secret on this machine (``core.site_secrets``)."""
+    return _seal(value, aad)
+
+
+def unseal(token: str, aad: str) -> str:
+    """The value :func:`seal` sealed under ``aad``."""
+    return _unseal(token, aad)
+
+
 def _unseal(token: str, aad: str) -> str:
     try:
         raw = base64.b64decode(token.removeprefix("v1:"))

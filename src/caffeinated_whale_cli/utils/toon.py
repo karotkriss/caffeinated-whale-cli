@@ -32,7 +32,14 @@ def _scalar(value, *, force_quote: bool = False) -> str:
         return _scalar(str(value))
     text = str(value)
     if force_quote or _needs_quote(text):
-        escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+        # A raw line break inside a quoted value would split one TOON line in two.
+        escaped = (
+            text.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+            .replace("\t", "\\t")
+        )
         return f'"{escaped}"'
     return text
 

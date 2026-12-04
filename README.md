@@ -942,6 +942,7 @@ cwcli rm-site [OPTIONS] PROJECT_NAME SITE
 | `-p`, `--path TEXT` | Explicit bench directory inside the container (lower-level alternative to `--bench`; cannot be combined with it) |
 | `--db-root-password TEXT` | MariaDB root password used by `bench drop-site` (default: the password remembered for the instance at `init`, else `123`) |
 | `-y`, `--yes` | Skip the destructive confirmation and auto-start containers |
+| `--if-present` | Succeed when the site is already gone instead of failing with "not found" (a missing bench still fails) |
 | `-v`, `--verbose` | Enable verbose output |
 
 **Examples:**
@@ -955,10 +956,14 @@ cwcli rm-site my-project task-42.localhost --yes
 
 # Target a specific bench in a multi-bench project
 cwcli rm-site my-project task-42.localhost --bench 1 --yes
+
+# Drop it, or succeed if it is already gone (safe to repeat)
+cwcli rm-site my-project task-42.localhost --yes --if-present
 ```
 
 **Agent surface:** `cwcli axi rm-site <project> <site> --yes` emits the outcome as TOON, including `archived_host_path` (the directory holding the verified backup and the site archive) and `archive_pruned_in_container`.
 `--yes` is required (never a prompt) and grants ONLY consent to drop the site - it never auto-starts a stopped project, exactly like every other bench-scoped `axi` verb.
+`--if-present` is for an agent or script that repeats a drop whose answer it lost: a site the live check finds absent is reported as `already_absent: true` with exit 0, and nothing is backed up or dropped; without it an absent site is `site.not_found` (exit 1), so a typo is never silently accepted.
 See [For agents: the `cwcli axi` surface](#for-agents-the-cwcli-axi-surface).
 
 ---
@@ -3278,9 +3283,53 @@ cwcli axi config
 # footprint, disk space, sendme, gh/glab. Machine-readable status per check;
 # exits 0 unless a check FAILS (a warning never blocks a chained preflight).
 cwcli axi doctor
+
+# The durable jobs the web UI's detached work writes: list them, then read one
+# job's state, result and a page of its events (--after pages forward).
+cwcli axi jobs list --project my-project
+cwcli axi jobs show <job-id> --after 0 --limit 100
+cwcli axi jobs interrupt <job-id>
+
+# Start long work as a durable job and return at once; repeating the call with the
+# same --request-id returns the job it already started.
+cwcli axi new-site my-project erp.example.com --generate-admin-password --detach --request-id op-41
+cwcli axi apps install my-project https://git.example.org/me/my_app.git --site erp.example.com --if-not-present --detach
+cwcli axi rm-site my-project erp.example.com --yes --if-present --detach --request-id op-42
+
+# Publish a site at its own name through this machine's DNS and proxy integrations.
+cwcli axi publish my-project erp.example.com
+cwcli axi unpublish erp.example.com
 ```
 
 `cwcli axi ls`, `cwcli axi where`, `cwcli axi backup`, `cwcli axi unlock`, `cwcli axi stop`, `cwcli axi start`, `cwcli axi status`, `cwcli axi restart`, `cwcli axi inspect`, `cwcli axi benches`, and `cwcli axi label` run on the same logic core as their human counterparts; only the output (always TOON, never JSON) and choice-handling differ. `cwcli axi start` never prompts: an ambiguous multi-bench project is a `--bench` usage error (exit 2), and an unresolved port conflict is a `CONFLICT` error naming `--yes` (exit 1). `cwcli axi unlock` follows `cwcli axi backup`'s conventions exactly: an ambiguous multi-bench project is a `--bench` usage error (exit 2) and a stopped instance is a usage error pointing at `cwcli start` (exit 2). `cwcli axi stop` is idempotent for an agent - stopping an already-stopped project is a success, not an error. `cwcli axi where` answers from the cache, which outlives the instances it describes, so every match carries `project_state` (`present`, `absent`, or `unverified`) and the document carries `verified`: an agent must read those before acting on a hit, because an `absent` row describes an instance that no longer exists and an `unverified` row means the liveness check could not run. An unreachable Docker daemon degrades the whole answer to `unverified` rather than vouching for it, and `--no-verify` skips the check (reporting `unverified`) when a caller has already established liveness. `cwcli axi status` always exits 0, leading with the instance `overall` aggregate (`offline`/`online`/`running`/`degraded`). It reports **every** bench, in one document, under `benches[N]` - with no `--bench` it used to refuse a multi-bench project with exit 2 and send you off to `cwcli axi benches` to poll once per bench, reassembling the instance view from documents that never said which bench they described. The shape is uniform, so `supervisor_up`, `web_http_code`, `processes` and `not_cwcli_supervised` live inside `benches[i]` even for a single-bench project (`benches[0].processes`), and there is one parse path rather than a branch on bench count. Each bench also carries `bench_present` (`present`/`absent`/`unverified`) - the bench LIST comes from the cache, and a bench whose directory was deleted has no marker and no supervisord, which is indistinguishable from one that was simply never started, so it used to read as `online`; the token answers that, and `overall` keeps its four tokens. Each bench also carries `index`, `bench_path`, `label`, its own `overall`, `web_port`/`web_port_verified` (the port that bench's `web_http_code` was actually measured on), and `web_site` (the site it was measured FOR - Frappe routes by `Host`, so the code belongs to that site, and a probe naming no site is answered `404` by a healthy bench). When that port cannot be determined it is `null`/`false` and **no probe was made** - cwcli never falls back to `:8000`, because on a multi-bench instance that reports a different bench's web server as this one's. A stopped instance carries `benches: []`. `cwcli axi stop` takes `--bench <index|label>` to stop ONE bench's dev processes, leaving sibling benches and every container running - the inverse of `cwcli axi start --bench`; without it, it stops the whole instance's containers, and either form is idempotent. `cwcli axi restart` requires `--process`; an unknown/ambiguous process is a usage error listing the valid labels (exit 2). `cwcli axi inspect` serves whichever freshness tier answers the request (`served_from` names it) and, unlike every other bench-scoped verb, has deliberately NO `--yes` - a stopped project on the refresh path is a usage error (exit 2) naming `cwcli start`, and a drift escalation that can no longer discover the bench serves the cached data with `degraded: true` and a warning (exit 0). It takes `--bench <index|label>` like every other bench-scoped verb, narrowing the emitted report to one bench; every tier still discovers/refreshes/caches every bench regardless of the selector, and an unknown selector is a `bench.not_found` error (exit 1). Every site also carries `installed_apps_verified`: only a full read actually re-observes an app's installed version and git ref, so a cache or partial read carries the remembered list forward unverified and, when that list is non-empty, adds a warning naming `--update` - an agent must not treat an unverified `installed_apps` entry as the live git state. `cwcli axi benches` is the discovery verb behind every other verb's `--bench`: when a bench-scoped verb reports "multiple benches; pass `--bench <index|label>`", this is what tells you the valid values, and a project that has never been inspected is a structured error naming `cwcli axi inspect` rather than an empty list. Its rows come from the cache, which outlives the benches it describes, so every row carries `state` (`present`, `absent`, or `unverified`) and the document carries `verified` - the same contract `cwcli axi where` uses, cross-checked here against the running container in one exec. An agent must read `state` before acting on a row: `absent` means that bench directory no longer exists, and `unverified` means the check could not run (a stopped project, an unreachable daemon, or `--no-verify`) - never a confirmation. A stale row is reported, never pruned; `cwcli axi inspect <project> --update` is what refreshes it. `cwcli axi label` never starts a stopped project (the label marker lives inside the bench), and listing is deliberately `cwcli axi benches` rather than a mode of the mutation verb. `cwcli axi self-update --check` is read-only and **exits 0 whenever the check succeeds, including when an update is available** - the answer is the `is_outdated` field, not the exit code, because on the agent surface a non-zero exit means an error. This deliberately differs from the human `cwcli self-update --check`, which exits 1 when an update is available so shell scripts can gate on it; the mutating `cwcli axi self-update` is deliberately not offered. `cwcli axi config` is the read-only counterpart of `cwcli config show`: one TOON document carrying the search paths, all three auto-inspect state stores, the credential-bridge state, the tips setting, and the file locations. **No config-mutating axi verbs exist** (no `paths add`/`remove`, no `cache clear`, no `auto-inspect enable`/`disable`): an agent rewriting the user's search paths or wiping the cache is a product decision that deserves its own evidence, so mutations stay on the human `cwcli config` surface (whose reads all have `--json`). `cwcli axi doctor` is the read-only, system-wide counterpart of `cwcli doctor`: one TOON document listing every check with a machine-readable `status` (`pass`/`warn`/`fail`) an agent gates on directly, never by parsing the `detail` text. It exits 0 whenever every check is pass/warn and non-zero only when a check fails, exactly matching the human command, so a fleet can run it before driving any instance and `&&`-chain on the result.
+
+`cwcli axi jobs list [--project <project>]` and `cwcli axi jobs show <job-id>` read the durable jobs that the web UI's long work runs as, so an agent or script can follow a job without the web UI.
+A job's record lives under the cwcli home (every active job and the 100 most recent finished ones), and `jobs list` gives each one's `id`, `verb`, `project`, `site`, `state` and `exit_code`, newest first.
+`jobs show` returns the job's verb, target, arguments, state, timestamps, exit code, result and warnings, and for a failed job the error and cwcli's plain cause, followed by its events oldest first.
+It returns at most `--limit` events (default 100) after `--after`, with `next_after` (the `--after` of the next read) and `events_remaining`, so a poller pages forward instead of re-reading a log that can run to thousands of events.
+A job whose state is `unknown` lost its process or an output stream and may still be running inside the instance, so it must never be retried without looking first.
+An unknown job id is `job.not_found` (exit 1), and a malformed one is a usage error (exit 2).
+`cwcli axi jobs interrupt <job-id>` asks a running job to stop through its command's cleanup path, the way the web UI's Interrupt does; a job that already finished is reported unchanged, so repeating it is safe.
+
+`--detach` on `cwcli axi new-site`, `apps install`, `apps update`, `rm-site` and `publish` starts the same work as a durable job and returns at once with `job`, `state` and `reused`, instead of blocking until it finishes.
+The job is the one the web UI runs, so it outlives the calling command (and an SSH session that ends), shows on the web UI's Jobs page, and is followed with `cwcli axi jobs show`.
+`--request-id <id>` (with `--detach`) names the operation: repeating the call with the same id returns the job it already started (`reused: true`) instead of starting a second one, so a caller that lost the answer to its first call can repeat it safely; the same id with a different verb, target or arguments is a `job.request_id_reused` conflict.
+Only one job changes an instance at a time, so a second one is `job.project_busy` (exit 1) naming the job in the way.
+
+`cwcli axi new-site ... --generate-admin-password` is for a caller that must never hold the site's Administrator password, such as one whose command lines are logged.
+cwcli makes a strong password, gives it to `bench new-site` through the environment, and keeps it sealed on this machine (AES-256-GCM, under the same key as the integrations' secrets) instead of printing it; the report says `admin_password_kept: true`.
+An Admin reads it on the web UI's site page (More actions > Show Administrator password), shown as the Administrator password cwcli generated when it created the site, with the date it was kept.
+A change made later inside the site is not reflected there.
+Resetting it with `cwcli run <project> --site <site> set-admin-password <password>` (or `-i` with no password, so bench asks for it) replaces the kept password with the date of that change, and the site page shows "Changed outside CWUI on <date>".
+Dropping the site, or removing the instance with its volumes, forgets it, and so does a restore that sets a new Administrator password.
+Cloning or moving the site carries it to the copy.
+
+`cwcli axi publish <project> <site> [--bench]` publishes a site at its own name, the same steps as the web UI's Publish site: the DNS record through Cloudflare DNS, the proxy host and its Let's Encrypt certificate through Nginx Proxy Manager, then a check that `https://<site>/api/method/ping` answers.
+It uses the integrations that are on (Settings > Integrations); with neither on it refuses, exit 1.
+Each step reads what exists before it writes, so running it again repeats only what is missing, and `ok` is false (exit 1) when a step failed, with each step's state and reason under `parts`.
+A `.localhost` site has no public name and is a usage error.
+`cwcli axi unpublish <site>` removes only what cwcli created, each part only while it still matches what cwcli wrote, and reports what it removed, left or could not remove; the site itself is never touched.
+Moving a publication, pointing a name at another address and taking over an orphaned one stay in the web UI, where an Admin does them.
 
 `cwcli axi url <project>` answers two questions no other `axi` verb does: what address a site is opened at, and whether its bench is answering HTTP for it right now.
 `cwcli axi status`'s `web_http_code` is measured against the bench's CONTAINER-internal port and never states that address.

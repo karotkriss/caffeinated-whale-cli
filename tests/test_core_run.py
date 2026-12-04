@@ -865,3 +865,65 @@ class TestRunWrapsTheCredentialBridge:
             ("exit",),
         ]
         assert exc.value.exit_code == 1
+
+
+class TestSetAdminPasswordRecordsTheChange:
+    """`bench set-admin-password` run through cwcli makes the generated password cwcli
+    kept for that site stale, so the web UI shows when it changed instead."""
+
+    @pytest.fixture
+    def kept(self, monkeypatch, tmp_path):
+        from caffeinated_whale_cli.core import site_secrets
+
+        monkeypatch.setenv("CWCLI_HOME", str(tmp_path))
+        for site in ("erp.example.com", "shop.example.com"):
+            sealed = site_secrets.seal("proj", "/b", site, "generated-pw")
+            site_secrets.remember("proj", "/b", site, sealed)
+        return site_secrets
+
+    def test_a_reset_replaces_that_sites_kept_password_with_its_date(self, parsed, kept):
+        cli(parsed, "--site", "erp.example.com", "set-admin-password", "typed-pw")
+
+        assert kept.reveal("proj", "/b", "erp.example.com") is None
+        assert kept.changed_at("proj", "/b", "erp.example.com").endswith("Z")
+        assert kept.reveal("proj", "/b", "shop.example.com") == "generated-pw"
+
+    def test_the_interactive_reset_is_recorded_too(self, monkeypatch, parsed, kept, spy_exec):
+        terminals(monkeypatch, stdin=False, stdout=False)
+
+        cli(parsed, "--site=shop.example.com", "-i", "set-admin-password")
+
+        assert spy_exec["argv"][2] == "-i"
+        assert kept.reveal("proj", "/b", "shop.example.com") is None
+        assert kept.reveal("proj", "/b", "erp.example.com") == "generated-pw"
+
+    def test_without_a_site_the_benches_default_site_is_the_one_changed(
+        self, monkeypatch, parsed, kept
+    ):
+        monkeypatch.setattr(resolvers, "resolve_default_site", lambda _p, _b: "shop.example.com")
+
+        cli(parsed, "set-admin-password", "typed-pw")
+
+        assert kept.reveal("proj", "/b", "shop.example.com") is None
+        assert kept.reveal("proj", "/b", "erp.example.com") == "generated-pw"
+
+    def test_site_all_marks_every_site_on_the_bench(self, parsed, kept):
+        cli(parsed, "--site", "all", "set-admin-password", "typed-pw")
+
+        assert kept.reveal("proj", "/b", "erp.example.com") is None
+        assert kept.reveal("proj", "/b", "shop.example.com") is None
+
+    def test_a_failed_reset_keeps_the_password(self, monkeypatch, parsed, kept):
+        monkeypatch.setattr(run_mod, "run_stream", stream_of(es.ExecDone(exit_code=1)))
+
+        result = CliRunner().invoke(
+            main_app, ["run", "proj", "--site", "erp.example.com", "set-admin-password", "x"]
+        )
+
+        assert result.exit_code == 1
+        assert kept.reveal("proj", "/b", "erp.example.com") == "generated-pw"
+
+    def test_another_command_leaves_it(self, parsed, kept):
+        cli(parsed, "--site", "erp.example.com", "migrate")
+
+        assert kept.reveal("proj", "/b", "erp.example.com") == "generated-pw"

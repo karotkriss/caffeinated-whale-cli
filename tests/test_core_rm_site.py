@@ -195,6 +195,139 @@ class TestConsent:
         assert any("drop-site" in str(c) for c in container.calls)
 
 
+class TestIfPresent:
+    """A retried drop whose answer was lost must not be told it failed."""
+
+    def test_an_absent_site_is_already_absent_and_nothing_runs(self, container):
+        container.site_dir_ok = False
+
+        result = core_rm_site.drop_site("proj", SITE, consent=True, if_present=True)
+
+        assert result.status is Status.OK
+        assert result.data.already_absent is True and result.data.ok is True
+        assert result.data.site == SITE and result.data.bench_path == BENCH
+        assert not any("backup" in str(c) or "drop-site" in str(c) for c in container.calls)
+
+    def test_without_it_an_absent_site_is_still_not_found(self, container):
+        container.site_dir_ok = False
+        with pytest.raises(CwcliError) as exc:
+            core_rm_site.drop_site("proj", SITE, consent=True)
+        assert exc.value.code == "site.not_found"
+
+    def test_a_missing_bench_is_still_not_found(self, container):
+        container.bench_dir_ok = False
+        with pytest.raises(CwcliError) as exc:
+            core_rm_site.drop_site("proj", SITE, consent=True, if_present=True)
+        assert exc.value.kind is ErrorKind.NOT_FOUND
+
+    def test_a_present_site_is_dropped_as_usual(self, container, tmp_path, monkeypatch):
+        # Its own backup store, so this drop's set never lands in another test's.
+        monkeypatch.setenv("CWCLI_HOME", str(tmp_path / "home"))
+
+        result = core_rm_site.drop_site("proj", SITE, consent=True, if_present=True)
+
+        assert result.data.already_absent is False
+        assert any("drop-site" in str(c) for c in container.calls)
+
+
+class TestKeptAdminPassword:
+    """A gone site's kept Administrator password never outlives it, whichever path drops it."""
+
+    @pytest.fixture(autouse=True)
+    def kept(self, tmp_path, monkeypatch):
+        from caffeinated_whale_cli.core import site_secrets
+
+        monkeypatch.setenv("CWCLI_HOME", str(tmp_path / "home"))
+        site_secrets.remember(
+            "proj", BENCH, SITE, site_secrets.seal("proj", BENCH, SITE, "kept-pw")
+        )
+        return site_secrets
+
+    def test_the_shared_drop_half_forgets_it(self, container, kept):
+        # rm-bench drops each site through these two halves, never through drop_site.
+        drop_dir = core_rm_site.backup_before_drop(container, "proj", BENCH, SITE)
+
+        core_rm_site.drop_backed_up_site(container, "proj", BENCH, SITE, drop_dir)
+
+        assert kept.reveal("proj", BENCH, SITE) is None
+
+    def test_dropping_a_site_keeps_a_same_named_sites_password_on_another_bench(
+        self, container, kept
+    ):
+        other = "/workspace/other-bench"
+        kept.remember("proj", other, SITE, kept.seal("proj", other, SITE, "other-pw"))
+
+        core_rm_site.drop_site("proj", SITE, consent=True)
+
+        assert kept.reveal("proj", BENCH, SITE) is None
+        assert kept.reveal("proj", other, SITE) == "other-pw"
+
+    def test_a_retry_that_finds_the_site_gone_forgets_its_password_on_this_bench(
+        self, container, kept
+    ):
+        other = "/workspace/other-bench"
+        kept.remember("proj", other, SITE, kept.seal("proj", other, SITE, "other-pw"))
+        container.site_dir_ok = False
+
+        result = core_rm_site.drop_site("proj", SITE, consent=True, if_present=True)
+
+        assert result.data.already_absent is True
+        assert kept.reveal("proj", BENCH, SITE) is None
+        assert kept.reveal("proj", other, SITE) == "other-pw"
+
+    def test_a_store_that_cannot_forget_is_a_warning_not_a_failed_drop(
+        self, container, kept, monkeypatch
+    ):
+        def refuse(*_a, **_k):
+            raise CwcliError(ErrorKind.PRECONDITION, "site_secrets.unwritable", "read-only")
+
+        monkeypatch.setattr(kept, "forget", refuse)
+
+        result = core_rm_site.drop_site("proj", SITE, consent=True)
+
+        assert result.data.ok is True
+        assert "site_secrets.not_forgotten" in [w.code for w in result.warnings]
+
+
+class TestSharedArchiveFolder:
+    """On a shared install the instance's archive folder belongs to whichever member
+    dropped a site first; only that owner may chmod it, but every member may create in it."""
+
+    def test_a_group_writable_folder_another_member_owns_is_used_as_it_is(
+        self, container, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("CWCLI_HOME", str(tmp_path / "home"))
+        sites_dir = tmp_path / "archive" / "proj_dropped_sites"
+        sites_dir.mkdir(parents=True)
+        sites_dir.chmod(0o775)
+        real_chmod = Path.chmod
+
+        def chmod(self, mode, *args, **kwargs):
+            if self == sites_dir:  # what the kernel answers a non-owner
+                raise PermissionError(1, "Operation not permitted", str(self))
+            return real_chmod(self, mode, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "chmod", chmod)
+        # Another member created the folder: it is not this user's.
+        monkeypatch.setattr(core_rm_site.os, "getuid", lambda: sites_dir.stat().st_uid + 1)
+
+        result = core_rm_site.drop_site("proj", SITE, consent=True)
+
+        assert result.status is Status.OK and result.data.ok is True
+        assert sites_dir.stat().st_mode & 0o777 == 0o775
+        assert [p for p in sites_dir.iterdir() if p.name.startswith(f"{SITE}_")]
+
+    def test_a_folder_this_user_owns_still_gets_its_mode(self, container, tmp_path, monkeypatch):
+        monkeypatch.setenv("CWCLI_HOME", str(tmp_path / "home"))
+        sites_dir = tmp_path / "archive" / "proj_dropped_sites"
+        sites_dir.mkdir(parents=True)
+        sites_dir.chmod(0o755)
+
+        core_rm_site.drop_site("proj", SITE, consent=True)
+
+        assert sites_dir.stat().st_mode & 0o777 == 0o700
+
+
 # --------------------------------------------------------------------------- success
 
 

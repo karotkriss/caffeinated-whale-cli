@@ -54,7 +54,7 @@ from pathlib import Path
 from ..utils import bench_sites, db_utils
 from . import docker as core_docker
 from . import inspect as core_inspect
-from . import resolvers
+from . import resolvers, site_secrets
 from .envelope import Choice, Message, Result, Status
 from .errors import CwcliError, ErrorKind
 
@@ -812,6 +812,11 @@ def restore_apply(
             f"Failed to restore site '{plan.site}'",
             detail={"output": _decode(output)},
         )
+    if admin_password:
+        try:
+            site_secrets.forget(plan.project_name, plan.bench_path, plan.site)
+        except CwcliError as error:
+            warnings.append(Message("site_secrets.not_forgotten", error.message))
 
     # ``bench restore --force`` re-creates the db user on the connecting address, so
     # widen it to '%' before the site is handed back (steering 041).

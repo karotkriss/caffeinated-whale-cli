@@ -105,6 +105,40 @@ class TestStatusMapping:
         assert result.data.volumes_removed == 1
         assert result.data.dir_removed is True
 
+    def test_clean_removal_forgets_the_instances_kept_admin_passwords(
+        self, cwcli_home, monkeypatch
+    ):
+        from caffeinated_whale_cli.core import site_secrets
+
+        monkeypatch.setenv("CWCLI_HOME", str(cwcli_home / "home"))
+        for project in ("proj", "other"):
+            sealed = site_secrets.seal(project, BENCH, "erp.example.com", f"{project}-pw")
+            site_secrets.remember(project, BENCH, "erp.example.com", sealed)
+        _make_project_dir(cwcli_home / "projects", "proj")
+        _wire(monkeypatch, [_make_container()], [_make_volume("proj_sites")])
+
+        result = core_rm.remove("proj", remove_volumes=True, no_backup=True)
+
+        assert result.status is Status.OK
+        assert site_secrets.reveal("proj", BENCH, "erp.example.com") is None
+        assert site_secrets.reveal("other", BENCH, "erp.example.com") == "other-pw"
+
+    def test_a_removal_that_keeps_the_volumes_keeps_the_kept_admin_passwords(
+        self, cwcli_home, monkeypatch
+    ):
+        from caffeinated_whale_cli.core import site_secrets
+
+        monkeypatch.setenv("CWCLI_HOME", str(cwcli_home / "home"))
+        sealed = site_secrets.seal("proj", BENCH, "erp.example.com", "proj-pw")
+        site_secrets.remember("proj", BENCH, "erp.example.com", sealed)
+        _make_project_dir(cwcli_home / "projects", "proj")
+        _wire(monkeypatch, [_make_container()], [_make_volume("proj_sites")])
+
+        result = core_rm.remove("proj", remove_volumes=False, no_backup=True)
+
+        assert result.data.failures == []
+        assert site_secrets.reveal("proj", BENCH, "erp.example.com") == "proj-pw"
+
     def test_not_found_is_warning_found_false(self, cwcli_home, monkeypatch):
         _wire(monkeypatch, [], [])  # no containers, no volumes, no dir
         result = core_rm.remove("ghost", remove_volumes=True, no_backup=True)
