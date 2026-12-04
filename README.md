@@ -3313,7 +3313,7 @@ An unknown job id is `job.not_found` (exit 1), and a malformed one is a usage er
 
 `--detach` on `cwcli axi new-site`, `apps install`, `apps update`, `rm-site` and `publish` starts the same work as a durable job and returns at once with `job`, `state` and `reused`, instead of blocking until it finishes.
 The job is the one the web UI runs, so it outlives the calling command (and an SSH session that ends), shows on the web UI's Jobs page, and is followed with `cwcli axi jobs show`.
-`--request-id <id>` (with `--detach`) names the operation: repeating the call with the same id returns the job it already started (`reused: true`) instead of starting a second one, so a caller that lost the answer to its first call can repeat it safely; the same id on a different verb is a `job.request_id_reused` conflict.
+`--request-id <id>` (with `--detach`) names the operation: repeating the call with the same id returns the job it already started (`reused: true`) instead of starting a second one, so a caller that lost the answer to its first call can repeat it safely; the same id with a different verb, target or arguments is a `job.request_id_reused` conflict.
 Only one job changes an instance at a time, so a second one is `job.project_busy` (exit 1) naming the job in the way.
 
 `cwcli axi new-site ... --generate-admin-password` is for a caller that must never hold the site's Administrator password, such as one whose command lines are logged.

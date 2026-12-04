@@ -10,8 +10,8 @@ The store is ``<cwcli home>/site-admin-passwords.json`` (0600; 0660 to the cwcli
 group on a shared install), keyed by ``<project>/<site>``. Each password is sealed
 with AES-256-GCM under the same machine key as the integrations' secrets
 (``core.integrations.seal``), bound to its key, so a copied store is unreadable
-elsewhere and an entry cannot be moved to another site. Dropping the site, removing its
-instance, or creating it again without a kept password forgets it.
+elsewhere and an entry cannot be moved to another site. Dropping the site or removing
+its instance forgets it.
 """
 
 from __future__ import annotations
@@ -65,9 +65,18 @@ def _save(data: dict) -> None:
 
 
 def seal(project: str, site: str, password: str) -> str:
-    """Seal ``password`` for ``site`` and check the store reads, so a caller can refuse
-    BEFORE creating the site rather than lose a password nobody saw."""
+    """Seal ``password`` for ``site`` and check the store reads and is writable, so a
+    caller can refuse BEFORE creating the site rather than lose a password nobody saw."""
     _load()
+    path = store_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise CwcliError(
+            ErrorKind.PRECONDITION, "site_secrets.unwritable", f"Cannot write {path}: {e}"
+        ) from e
+    if not os.access(path.parent, os.W_OK) or (path.exists() and not os.access(path, os.W_OK)):
+        raise CwcliError(ErrorKind.PRECONDITION, "site_secrets.unwritable", f"Cannot write {path}.")
     return integrations.seal(password, f"site-admin-password:{_key(project, site)}")
 
 

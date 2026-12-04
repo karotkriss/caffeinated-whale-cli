@@ -525,14 +525,17 @@ class TestKeptAdminPassword:
 
         assert store.reveal("proj", "shop.localhost") == "a"
 
-    def test_recreating_the_site_with_a_given_password_forgets_an_earlier_kept_one(
+    def test_a_store_that_cannot_be_written_refuses_before_the_site_exists(
         self, world, container, monkeypatch, store  # noqa: F811
     ):
         new_site = _wire_new_site(monkeypatch, container)
-        store.remember(
-            "proj", "shop.localhost", store.seal("proj", "shop.localhost", "earlier-site-pw")
-        )
+        store.store_path().parent.mkdir(parents=True)
+        store.store_path().write_text("{}")
+        store.store_path().chmod(0o400)
+        log = _bench(monkeypatch)
 
-        _run_new_site(monkeypatch, container, new_site, _bench(monkeypatch))
+        with pytest.raises(CwcliError) as exc:
+            _run_new_site(monkeypatch, container, new_site, log, keep_admin_password=True)
 
-        assert store.reveal("proj", "shop.localhost") is None
+        assert exc.value.code == "site_secrets.unwritable"
+        assert not [e for e in log if e.startswith("new_site ")]
