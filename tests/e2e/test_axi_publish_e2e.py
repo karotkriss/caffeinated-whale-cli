@@ -115,6 +115,6 @@ def test_publish_makes_the_proxy_host_says_what_failed_and_unpublish_removes_it(
 
     gone = harness.run_cwcli("axi", "unpublish", SITE, timeout=300)
     assert gone.returncode == 0, gone.stdout + gone.stderr
-    assert "proxy" in gone.stdout, gone.stdout
+    assert "removed[2]: Proxy host,Certificate" in gone.stdout, gone.stdout
     assert not [h for h in fake.hosts.values() if SITE in h["domain_names"]], fake.hosts
     assert _site_exists(inst, SITE), "unpublish must never touch the site"
