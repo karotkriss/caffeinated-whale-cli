@@ -3589,6 +3589,90 @@ def _drop_site_narrate(event) -> None:
         print(event.text, file=sys.stderr, flush=True)
 
 
+def _publish_narrate(event) -> None:
+    """Each publish step as it starts and ends, to STDERR, so stdout stays one TOON document."""
+    from ..core import publish as core_publish
+
+    if isinstance(event, core_publish.PublishStepStart):
+        print(event.message, file=sys.stderr, flush=True)
+    elif isinstance(event, core_publish.PublishStepEnd):
+        print(
+            f"  {event.phase}: {event.status} {event.message}".rstrip(), file=sys.stderr, flush=True
+        )
+    elif isinstance(event, core_publish.PublishNotice):
+        print(event.text, file=sys.stderr, flush=True)
+
+
+@app.command("publish")
+def axi_publish(
+    project: str = typer.Argument(..., help="The Docker Compose project name."),
+    site: str = typer.Argument(
+        ..., help="The site; its name is the public domain, e.g. erp.example.com."
+    ),
+    bench: str = typer.Option(None, "--bench", help="Which bench: numeric index or label."),
+) -> None:
+    """Publish ONE site at its own name through this machine's DNS and proxy integrations; TOON.
+
+    The same steps as the web UI's Publish site, run through the integrations that
+    are on here (Cloudflare DNS for the record, Nginx Proxy Manager for the proxy
+    host and its Let's Encrypt certificate), then a check that
+    `https://<site>/api/method/ping` answers. The site's name is its public domain,
+    so a `.localhost` site cannot be published.
+
+    Each step reads what exists before it writes, so running it again repeats only
+    what is missing, and a site that is already published is reported as done.
+    The site itself is never touched: a failed publish leaves it as it was.
+
+    `ok` is false, exit 1, when any step failed; `parts` names each step's state and
+    its reason. With neither integration on it refuses, exit 1, naming them.
+    A name already published for another instance or bench is refused; moving a
+    publication, pointing a name at another address, or taking over one whose
+    site is gone stay in the web UI, where an Admin does them.
+
+    Step progress goes to stderr. A stopped project is a usage error naming
+    `cwcli start`, as for every bench-scoped verb.
+    """
+    from ..core import publish as core_publish
+
+    try:
+        result = core_publish.publish_site(project, site, bench=bench, on_event=_publish_narrate)
+    except CwcliError as error:
+        emit_axi_error(error)
+        raise typer.Exit(exit_for(error.kind)) from None
+    if result.status is CoreStatus.NEEDS_CHOICE:
+        assert result.choice is not None
+        emit_axi_choice_as_usage_error(result.choice)
+        raise typer.Exit(2)
+    assert result.data is not None
+    emit_result(result.data, warnings=result.warnings)
+    # ok, NOT result.status: a failed step is reported, not raised.
+    raise typer.Exit(0 if result.data.ok else 1)
+
+
+@app.command("unpublish")
+def axi_unpublish(
+    site: str = typer.Argument(..., help="The published site's name (its domain)."),
+) -> None:
+    """Remove what cwcli created to publish a site: proxy host, certificate, DNS records; TOON.
+
+    Each part is removed only while it still matches what cwcli wrote; anything
+    changed by hand is left and reported in `left`, and a part that cannot be
+    removed now (its integration off, its service unreachable) is in `failed` and
+    stays recorded, so running it again finishes it. A name cwcli never published
+    is a success with nothing removed. The site itself is never touched.
+    """
+    from ..core import publish as core_publish
+
+    try:
+        result = core_publish.unpublish_site(site, on_event=_publish_narrate)
+    except CwcliError as error:
+        emit_axi_error(error)
+        raise typer.Exit(exit_for(error.kind)) from None
+    assert result.data is not None
+    emit_result(result.data, warnings=result.warnings)
+    raise typer.Exit(0 if result.data.ok else 1)
+
+
 @app.command("rm-site")
 def axi_rm_site(
     project: str = typer.Argument(..., help="The Docker Compose project name."),

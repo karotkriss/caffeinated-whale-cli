@@ -82,6 +82,8 @@ Exit codes: **0** success (a completed operation, including one with warnings, a
   doctor                           Run the system-wide, read-only environment preflight; emit it as one TOON document.
   init                             Provision a new instance, bench, and site; emit the report as TOON (never prompts).
   rm                               Permanently remove an instance; emit the outcome as TOON (never prompts).
+  publish                          Publish ONE site at its own name through this machine's DNS and proxy integrations; TOON.
+  unpublish                        Remove what cwcli created to publish a site: proxy host, certificate, DNS records; TOON.
   rm-site                          Permanently drop ONE site; emit the outcome as TOON (never prompts).
   rm-bench                         Permanently remove ONE bench; emit the outcome as TOON (never prompts).
   self-update                      Report whether a newer cwcli is available; emit the check as TOON; READ-ONLY.
