@@ -195,6 +195,41 @@ class TestConsent:
         assert any("drop-site" in str(c) for c in container.calls)
 
 
+class TestIfPresent:
+    """A retried drop whose answer was lost must not be told it failed."""
+
+    def test_an_absent_site_is_already_absent_and_nothing_runs(self, container):
+        container.site_dir_ok = False
+
+        result = core_rm_site.drop_site("proj", SITE, consent=True, if_present=True)
+
+        assert result.status is Status.OK
+        assert result.data.already_absent is True and result.data.ok is True
+        assert result.data.site == SITE and result.data.bench_path == BENCH
+        assert not any("backup" in str(c) or "drop-site" in str(c) for c in container.calls)
+
+    def test_without_it_an_absent_site_is_still_not_found(self, container):
+        container.site_dir_ok = False
+        with pytest.raises(CwcliError) as exc:
+            core_rm_site.drop_site("proj", SITE, consent=True)
+        assert exc.value.code == "site.not_found"
+
+    def test_a_missing_bench_is_still_not_found(self, container):
+        container.bench_dir_ok = False
+        with pytest.raises(CwcliError) as exc:
+            core_rm_site.drop_site("proj", SITE, consent=True, if_present=True)
+        assert exc.value.kind is ErrorKind.NOT_FOUND
+
+    def test_a_present_site_is_dropped_as_usual(self, container, tmp_path, monkeypatch):
+        # Its own backup store, so this drop's set never lands in another test's.
+        monkeypatch.setenv("CWCLI_HOME", str(tmp_path / "home"))
+
+        result = core_rm_site.drop_site("proj", SITE, consent=True, if_present=True)
+
+        assert result.data.already_absent is False
+        assert any("drop-site" in str(c) for c in container.calls)
+
+
 # --------------------------------------------------------------------------- success
 
 

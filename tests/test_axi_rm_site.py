@@ -70,3 +70,56 @@ def test_human_backup_failure_exits_one_with_bench_s_own_error(monkeypatch, caps
     assert "nothing was dropped" in err
     assert BENCH_ERROR in err
     assert "--no-backup" in err
+
+
+def _already_absent(*args, **kwargs):
+    from caffeinated_whale_cli.core.envelope import Result, Status
+
+    assert kwargs.get("if_present") is True
+    return Result(
+        status=Status.OK,
+        data=core_rm_site.DropSiteOutcome(
+            project="proj",
+            site="a.localhost",
+            bench_path="/workspace/b",
+            archived_host_path=None,
+            archive_pruned_in_container=False,
+            ok=True,
+            already_absent=True,
+        ),
+    )
+
+
+def test_axi_if_present_reports_an_absent_site_as_success(monkeypatch, capsys):
+    monkeypatch.setattr(core_rm_site, "drop_site", _already_absent)
+    recached = []
+    monkeypatch.setattr(axi_mod.cache, "recache_project", lambda *a, **k: recached.append(a))
+
+    with pytest.raises(typer.Exit) as exc:
+        axi_mod.axi_rm_site(
+            "proj", "a.localhost", bench=None, db_root_password=None, yes=True, if_present=True
+        )
+
+    assert exc.value.exit_code == 0
+    out = capsys.readouterr().out
+    assert "already_absent: true" in out and "ok: true" in out
+    assert recached == []  # nothing changed, so nothing to refresh
+
+
+def test_human_if_present_says_the_site_is_already_gone(monkeypatch, capsys):
+    monkeypatch.setattr(rm_site_cmd, "ensure_containers_running", lambda *a, **k: True)
+    monkeypatch.setattr(rm_site_cmd, "resolve_bench_path", lambda *a, **k: "/workspace/b")
+    monkeypatch.setattr(core_rm_site, "drop_site", _already_absent)
+
+    rm_site_cmd.rm_site.__wrapped__(
+        "proj",
+        "a.localhost",
+        bench=None,
+        bench_path=None,
+        db_root_password=None,
+        yes=True,
+        if_present=True,
+        verbose=False,
+    )
+
+    assert "already gone" in capsys.readouterr().out

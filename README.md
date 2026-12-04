@@ -942,6 +942,7 @@ cwcli rm-site [OPTIONS] PROJECT_NAME SITE
 | `-p`, `--path TEXT` | Explicit bench directory inside the container (lower-level alternative to `--bench`; cannot be combined with it) |
 | `--db-root-password TEXT` | MariaDB root password used by `bench drop-site` (default: the password remembered for the instance at `init`, else `123`) |
 | `-y`, `--yes` | Skip the destructive confirmation and auto-start containers |
+| `--if-present` | Succeed when the site is already gone instead of failing with "not found" (a missing bench still fails) |
 | `-v`, `--verbose` | Enable verbose output |
 
 **Examples:**
@@ -955,10 +956,14 @@ cwcli rm-site my-project task-42.localhost --yes
 
 # Target a specific bench in a multi-bench project
 cwcli rm-site my-project task-42.localhost --bench 1 --yes
+
+# Drop it, or succeed if it is already gone (safe to repeat)
+cwcli rm-site my-project task-42.localhost --yes --if-present
 ```
 
 **Agent surface:** `cwcli axi rm-site <project> <site> --yes` emits the outcome as TOON, including `archived_host_path` (the directory holding the verified backup and the site archive) and `archive_pruned_in_container`.
 `--yes` is required (never a prompt) and grants ONLY consent to drop the site - it never auto-starts a stopped project, exactly like every other bench-scoped `axi` verb.
+`--if-present` is for an agent or script that repeats a drop whose answer it lost: a site the live check finds absent is reported as `already_absent: true` with exit 0, and nothing is backed up or dropped; without it an absent site is `site.not_found` (exit 1), so a typo is never silently accepted.
 See [For agents: the `cwcli axi` surface](#for-agents-the-cwcli-axi-surface).
 
 ---

@@ -199,6 +199,31 @@ def test_rm_site_of_a_nonexistent_site_is_not_found(running_instance):
     assert "not found" in out, out
 
 
+def test_axi_rm_site_if_present_makes_a_repeated_drop_a_success(running_instance):
+    """A caller that retries a drop whose answer it lost: the first call drops the
+    real site, the repeat finds it gone and succeeds without touching anything, and
+    without the flag the same repeat is still a not-found error."""
+    inst = running_instance
+    site = "cwe2e-dropsite-twice.localhost"
+    _create_site(inst, site)
+
+    try:
+        first = harness.run_cwcli("axi", "rm-site", inst.name, site, "--yes", "--if-present")
+        assert first.returncode == 0, first.stdout + first.stderr
+        assert "already_absent: false" in first.stdout, first.stdout
+        assert not _site_exists(inst, site), "the first --if-present call did not drop the site"
+
+        again = harness.run_cwcli("axi", "rm-site", inst.name, site, "--yes", "--if-present")
+        assert again.returncode == 0, again.stdout + again.stderr
+        assert "already_absent: true" in again.stdout and "ok: true" in again.stdout, again.stdout
+
+        plain = harness.run_cwcli("axi", "rm-site", inst.name, site, "--yes")
+        assert plain.returncode == 1, plain.stdout + plain.stderr
+        assert plain.stdout.startswith("error:"), plain.stdout
+    finally:
+        _drop_temporary_site(inst, site)
+
+
 def test_axi_rm_site_without_yes_is_a_usage_error(running_instance):
     """The agent surface never prompts: missing --yes is a structured usage error
     on stdout (exit 2), and the site is left untouched."""

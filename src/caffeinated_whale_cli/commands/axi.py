@@ -3605,6 +3605,12 @@ def axi_rm_site(
         "--yes",
         help="REQUIRED consent to permanently drop this site's database and files.",
     ),
+    if_present: bool = typer.Option(
+        False,
+        "--if-present",
+        help="Idempotent: a site that is already gone is a success (already_absent: true, "
+        "exit 0) instead of site.not_found (exit 1). A missing bench still fails.",
+    ),
 ) -> None:
     """Permanently drop ONE site; emit the outcome as TOON (never prompts).
 
@@ -3640,6 +3646,11 @@ def axi_rm_site(
     caller that only checks the exit code still learns it.
 
     bench's own output goes to stderr in full and unparsed.
+
+    `--if-present` is for a caller that retries a drop whose answer it lost: a site
+    the live check finds absent is reported as `already_absent: true` with exit 0,
+    and nothing is backed up or dropped. Without it an absent site is
+    `site.not_found` (exit 1), so a typo is never silently accepted.
     """
     if not yes:
         emit_axi_error(
@@ -3658,6 +3669,7 @@ def axi_rm_site(
             site,
             bench=bench,
             consent=yes,
+            if_present=if_present,
             db_root_password=db_root_password,
             on_event=_drop_site_narrate,
         )
@@ -3680,7 +3692,9 @@ def axi_rm_site(
     # already happened, and failing here would make an agent retry a mutation
     # that already succeeded.
     warnings = list(result.warnings)
-    if not cache.recache_project(project, bench_path=outcome.bench_path, warnings=warnings):
+    if not outcome.already_absent and not cache.recache_project(
+        project, bench_path=outcome.bench_path, warnings=warnings
+    ):
         print(
             f"Warning: site dropped, but re-caching '{project}' failed; "
             "run 'cwcli inspect --update' to refresh.",

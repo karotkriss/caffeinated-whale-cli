@@ -80,6 +80,11 @@ def rm_site(
         "-y",
         help="Skip the destructive confirmation and auto-start containers.",
     ),
+    if_present: bool = typer.Option(
+        False,
+        "--if-present",
+        help="Succeed when the site is already gone instead of failing with 'not found'.",
+    ),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable verbose output."),
 ):
     """Permanently drop ONE site from a running bench (destructive).
@@ -126,6 +131,7 @@ def rm_site(
                 site,
                 bench_path=bench_path,
                 consent=consent,
+                if_present=if_present,
                 db_root_password=db_root_password,
                 on_event=on_event,
             )
@@ -178,6 +184,9 @@ def rm_site(
 
     outcome = result.data
     assert outcome is not None  # OK/WARNING always carries a DropSiteOutcome
+    if outcome.already_absent:
+        console.print(f"Site '{outcome.site}' is already gone; nothing was dropped.")
+        return
 
     recache_warnings: list = []
     if not cache.recache_project(
