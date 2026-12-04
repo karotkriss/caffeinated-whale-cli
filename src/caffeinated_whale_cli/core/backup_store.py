@@ -1442,9 +1442,12 @@ def restore_set(
     warnings = list(apply.warnings)
     source = (bset.project, bset.bench_path, bset.site)
     target = (project, plan.bench_path, plan.site)
-    if not admin_password and bset.bench_path and source != target:
+    if not admin_password and source != target:
         try:
-            site_secrets.carry(source, target)
+            if bset.bench_path:
+                site_secrets.carry(source, target)
+            elif (bset.project, bset.site) != (project, plan.site):
+                site_secrets.forget(*target)
         except CwcliError as error:
             warnings.append(Message("site_secrets.not_carried", error.message))
     merged = False

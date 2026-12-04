@@ -105,6 +105,12 @@ def reveal(project: str, bench_path: str, site: str) -> str | None:
     return integrations.unseal(str(entry["sealed"]), f"site-admin-password:{key}")
 
 
+def kept_at(project: str, bench_path: str, site: str) -> str | None:
+    """When cwcli kept ``site``'s password (ISO 8601, UTC), or None."""
+    entry = _load().get(_key(project, bench_path, site))
+    return str(entry.get("at")) if isinstance(entry, dict) and entry.get("at") else None
+
+
 def forget(project: str, bench_path: str, site: str) -> None:
     """Drop the kept password for ``site`` (a dropped site's password is no use)."""
     _drop(lambda key: key == _key(project, bench_path, site))

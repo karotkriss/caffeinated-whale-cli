@@ -110,7 +110,8 @@ def new_site(
     ``keep_admin_password`` seals the Administrator password on this machine as soon
     as ``bench new-site`` succeeds (``core.site_secrets``), for a password nobody
     typed; a later step that fails still leaves it retrievable. A store that cannot be
-    read or written refuses before anything is created.
+    read or written refuses before anything is created. Without it, a password kept for
+    an earlier site of this name on this bench is forgotten.
 
     ``reload=False`` skips the end-of-operation reload of a serving bench, for a
     caller (a restore drill, a transfer) whose own next step restarts the bench.
@@ -295,6 +296,11 @@ def new_site(
         emit(InitStepEnd(phase="new_site"))
         if sealed is not None:
             site_secrets.remember(project, bench_path, site, sealed)
+        else:
+            try:
+                site_secrets.forget(project, bench_path, site)
+            except CwcliError as error:
+                warnings.append(Message("site_secrets.not_forgotten", error.message))
         # Steering 041: Frappe scopes the new database user to the container's CURRENT
         # address; widen it to '%' now, so a restart that changes the IP cannot lock
         # the site out. A failure here is a warning, never a failed creation.

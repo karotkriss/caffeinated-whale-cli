@@ -430,8 +430,10 @@ def test_a_kept_admin_password_is_shown_to_an_admin_only(daemon):
         "project": "p",
         "site": "erp.example.com",
         "kept": True,
+        "kept_at": body["data"]["kept_at"],
         "password": "kept-pw-123",
     }
+    assert body["data"]["kept_at"].endswith("Z")
     for other in (
         f"/api/v1/sites/admin-password?project=p&bench_path={bench}&site=other.example.com",
         "/api/v1/sites/admin-password?project=p&bench_path=/workspace/b2&site=erp.example.com",

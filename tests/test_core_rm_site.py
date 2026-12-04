@@ -262,13 +262,18 @@ class TestKeptAdminPassword:
         assert kept.reveal("proj", BENCH, SITE) is None
         assert kept.reveal("proj", other, SITE) == "other-pw"
 
-    def test_a_site_absent_from_the_named_bench_keeps_the_password(self, container, kept):
-        # The key names no bench: the site may still be live on another bench.
+    def test_a_retry_that_finds_the_site_gone_forgets_its_password_on_this_bench(
+        self, container, kept
+    ):
+        other = "/workspace/other-bench"
+        kept.remember("proj", other, SITE, kept.seal("proj", other, SITE, "other-pw"))
         container.site_dir_ok = False
 
         result = core_rm_site.drop_site("proj", SITE, consent=True, if_present=True)
 
-        assert result.data.already_absent is True and kept.reveal("proj", BENCH, SITE) == "kept-pw"
+        assert result.data.already_absent is True
+        assert kept.reveal("proj", BENCH, SITE) is None
+        assert kept.reveal("proj", other, SITE) == "other-pw"
 
     def test_a_store_that_cannot_forget_is_a_warning_not_a_failed_drop(
         self, container, kept, monkeypatch

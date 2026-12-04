@@ -559,7 +559,11 @@ def drop_site(
             ok=True,
             already_absent=True,
         )
-        return Result(status=Status.OK, data=absent, warnings=warnings)
+        return Result(
+            status=Status.OK,
+            data=absent,
+            warnings=[*warnings, *_forget_password(project_name, path, site)],
+        )
 
     if not consent:
         return Result(

@@ -518,3 +518,18 @@ def test_a_password_store_that_cannot_be_read_is_a_warning_not_a_failed_restore(
     )
 
     assert r.data.restored and [w.code for w in r.warnings] == ["site_secrets.not_carried"]
+
+
+def test_restoring_another_sites_legacy_set_forgets_the_targets_kept_password(
+    restorable, kept, monkeypatch
+):
+    bset = _set(restorable, "p", "a.localhost")
+    monkeypatch.setattr(store, "find_set", lambda key: bset)
+    target = ("q", "/w/target-bench", "b.localhost")
+    kept.remember(*target, kept.seal(*target, "old-pw"))
+
+    store.restore_set(
+        bset.key, project="q", site="b.localhost", mariadb_root_password="root", consent=True
+    )
+
+    assert bset.bench_path == "" and kept.reveal(*target) is None

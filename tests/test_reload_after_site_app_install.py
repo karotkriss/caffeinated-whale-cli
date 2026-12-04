@@ -539,3 +539,15 @@ class TestKeptAdminPassword:
 
         assert exc.value.code == "site_secrets.unwritable"
         assert not [e for e in log if e.startswith("new_site ")]
+
+    def test_recreating_the_site_with_a_given_password_forgets_the_earlier_kept_one(
+        self, world, container, monkeypatch, store  # noqa: F811
+    ):
+        new_site = _wire_new_site(monkeypatch, container)
+        store.remember(
+            "proj", BENCH, "shop.localhost", store.seal("proj", BENCH, "shop.localhost", "old-pw")
+        )
+
+        _run_new_site(monkeypatch, container, new_site, _bench(monkeypatch))
+
+        assert store.reveal("proj", BENCH, "shop.localhost") is None

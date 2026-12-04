@@ -89,6 +89,9 @@ async function showAdminPassword() {
     adminPassword.value = { error: e?.message || String(e) }
   }
 }
+function keptDate(at) {
+  return at ? new Date(at).toLocaleString() : 'at creation'
+}
 async function copyAdminPassword() {
   await navigator.clipboard.writeText(adminPassword.value.password)
 }
@@ -177,7 +180,10 @@ const heroFacts = computed(() => [
       <div class="min-w-0 flex-1">
         <div class="text-sm text-ink-gray-5">Administrator password</div>
         <div v-if="adminPassword.error" class="mt-1.5 text-sm text-ink-red-6">{{ adminPassword.error }}</div>
-        <div v-else-if="adminPassword.kept" class="mt-1.5 break-all font-mono text-sm text-ink-gray-8">{{ adminPassword.password }}</div>
+        <template v-else-if="adminPassword.kept">
+          <div class="mt-1.5 break-all font-mono text-sm text-ink-gray-8">{{ adminPassword.password }}</div>
+          <div class="mt-1 text-sm text-ink-gray-5">The Administrator password cwcli generated when it created this site (kept {{ keptDate(adminPassword.kept_at) }}); a change made later inside the site is not reflected here.</div>
+        </template>
         <div v-else class="mt-1.5 text-sm text-ink-gray-6">cwcli did not generate this site's password, so it keeps none.</div>
       </div>
       <Button v-if="adminPassword.kept" size="sm" variant="subtle" icon-left="lucide-copy" label="Copy" @click="copyAdminPassword" />
