@@ -184,6 +184,7 @@ const heroFacts = computed(() => [
           <div class="mt-1.5 break-all font-mono text-sm text-ink-gray-8">{{ adminPassword.password }}</div>
           <div class="mt-1 text-sm text-ink-gray-5">The Administrator password cwcli generated when it created this site (kept {{ keptDate(adminPassword.kept_at) }}); a change made later inside the site is not reflected here.</div>
         </template>
+        <div v-else-if="adminPassword.changed_at" class="mt-1.5 text-sm text-ink-gray-6">Changed outside CWUI on {{ keptDate(adminPassword.changed_at) }}, so cwcli no longer keeps this site's password.</div>
         <div v-else class="mt-1.5 text-sm text-ink-gray-6">cwcli did not generate this site's password, so it keeps none.</div>
       </div>
       <Button v-if="adminPassword.kept" size="sm" variant="subtle" icon-left="lucide-copy" label="Copy" @click="copyAdminPassword" />

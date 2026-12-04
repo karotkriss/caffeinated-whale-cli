@@ -758,7 +758,8 @@ class _Handler(BaseHTTPRequestHandler):
     def _send_site_admin_password(self, query: dict) -> None:
         """The Administrator password cwcli generated when it created a site (Admin only),
         with when it was kept: a change made later inside the site is not reflected.
-        ``kept: false`` when it kept none; the value is never logged."""
+        ``kept: false`` when it kept none, with ``changed_at`` when ``cwcli run ...
+        set-admin-password`` replaced it; the value is never logged."""
         from ..core import site_secrets
 
         project = (query.get("project") or [""])[0]
@@ -775,6 +776,7 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             password = site_secrets.reveal(project, bench_path, site)
             kept_at = site_secrets.kept_at(project, bench_path, site) if password else None
+            changed_at = None if password else site_secrets.changed_at(project, bench_path, site)
         except CwcliError as error:
             self._send_error(500, error.kind.value, error.code, error.message)
             return
@@ -785,6 +787,7 @@ class _Handler(BaseHTTPRequestHandler):
                     "site": site,
                     "kept": password is not None,
                     "kept_at": kept_at,
+                    "changed_at": changed_at,
                     "password": password,
                 }
             }

@@ -431,6 +431,7 @@ def test_a_kept_admin_password_is_shown_to_an_admin_only(daemon):
         "site": "erp.example.com",
         "kept": True,
         "kept_at": body["data"]["kept_at"],
+        "changed_at": None,
         "password": "kept-pw-123",
     }
     assert body["data"]["kept_at"].endswith("Z")
@@ -442,3 +443,9 @@ def test_a_kept_admin_password_is_shown_to_an_admin_only(daemon):
         assert status == 200 and body["data"]["kept"] is False and body["data"]["password"] is None
     no_bench = "/api/v1/sites/admin-password?project=p&site=erp.example.com"
     assert _req(daemon, no_bench, cookie=cookie)[0] == 400
+
+    # Changed by `cwcli run ... set-admin-password`: the date of the change, no password.
+    site_secrets.changed_outside("p", bench, "erp.example.com")
+    status, body, _ = _req(daemon, path, cookie=cookie)
+    assert status == 200 and body["data"]["kept"] is False and body["data"]["password"] is None
+    assert body["data"]["kept_at"] is None and body["data"]["changed_at"].endswith("Z")

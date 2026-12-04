@@ -3320,6 +3320,7 @@ Only one job changes an instance at a time, so a second one is `job.project_busy
 cwcli makes a strong password, gives it to `bench new-site` through the environment, and keeps it sealed on this machine (AES-256-GCM, under the same key as the integrations' secrets) instead of printing it; the report says `admin_password_kept: true`.
 An Admin reads it on the web UI's site page (More actions > Show Administrator password), shown as the Administrator password cwcli generated when it created the site, with the date it was kept.
 A change made later inside the site is not reflected there.
+Resetting it with `cwcli run <project> --site <site> set-admin-password <password>` (or `-i` with no password, so bench asks for it) replaces the kept password with the date of that change, and the site page shows "Changed outside CWUI on <date>".
 Dropping the site, or removing the instance with its volumes, forgets it, and so does a restore that sets a new Administrator password.
 Cloning or moving the site carries it to the copy.
 

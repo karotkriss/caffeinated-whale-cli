@@ -14,6 +14,9 @@ AES-256-GCM under the same machine key as the integrations' secrets
 elsewhere and an entry cannot be moved to another site. Dropping the site, or removing
 its instance with its volumes, forgets it; a restore that sets a new Administrator
 password forgets it; restoring another site's set carries that site's entry along.
+``cwcli run ... set-admin-password`` replaces it with the date of that change
+(:func:`changed_outside`), so the web UI says the password changed instead of showing
+the old one.
 """
 
 from __future__ import annotations
@@ -89,11 +92,12 @@ def remember(project: str, bench_path: str, site: str, sealed: str) -> None:
 
     with StoreLock(store_path()):
         data = _load()
-        data[_key(project, bench_path, site)] = {
-            "sealed": sealed,
-            "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        }
+        data[_key(project, bench_path, site)] = {"sealed": sealed, "at": _now()}
         _save(data)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def reveal(project: str, bench_path: str, site: str) -> str | None:
@@ -109,6 +113,34 @@ def kept_at(project: str, bench_path: str, site: str) -> str | None:
     """When cwcli kept ``site``'s password (ISO 8601, UTC), or None."""
     entry = _load().get(_key(project, bench_path, site))
     return str(entry.get("at")) if isinstance(entry, dict) and entry.get("at") else None
+
+
+def changed_at(project: str, bench_path: str, site: str) -> str | None:
+    """When ``site``'s kept password was changed outside cwcli's own verbs, or None."""
+    entry = _load().get(_key(project, bench_path, site))
+    return str(entry["changed_at"]) if isinstance(entry, dict) and entry.get("changed_at") else None
+
+
+def changed_outside(project: str, bench_path: str, site: str | None) -> None:
+    """A command cwcli only passed to bench changed ``site``'s Administrator password:
+    replace the password kept for it with the date of the change. ``site=None`` is every
+    site on the bench (``--site all``). A site cwcli kept no password for stays absent."""
+    from .schedules import StoreLock
+
+    if not store_path().exists():
+        return
+    prefix = f"{project}|{bench_path}|"
+    with StoreLock(store_path()):
+        data = _load()
+        hits = [
+            key
+            for key in data
+            if (key == _key(project, bench_path, site) if site else key.startswith(prefix))
+        ]
+        if hits:
+            now = _now()
+            data.update({key: {"changed_at": now} for key in hits})
+            _save(data)
 
 
 def forget(project: str, bench_path: str, site: str) -> None:

@@ -109,3 +109,42 @@ def test_carrying_copies_the_source_password_or_forgets_a_stale_target():
 
     site_secrets.carry(("proj", BENCH, "none.localhost"), ("q", BENCH, "b.localhost"))
     assert site_secrets.reveal("q", BENCH, "b.localhost") is None
+
+
+def test_a_change_outside_cwcli_replaces_the_password_with_its_date():
+    _keep("proj", "erp.example.com", "old-generated-pw")
+
+    site_secrets.changed_outside("proj", BENCH, "erp.example.com")
+
+    assert site_secrets.reveal("proj", BENCH, "erp.example.com") is None
+    assert site_secrets.kept_at("proj", BENCH, "erp.example.com") is None
+    assert site_secrets.changed_at("proj", BENCH, "erp.example.com").endswith("Z")
+    assert "old-generated-pw" not in site_secrets.store_path().read_text()
+    # A password cwcli keeps again later replaces the note.
+    _keep("proj", "erp.example.com", "new-generated-pw")
+    assert site_secrets.reveal("proj", BENCH, "erp.example.com") == "new-generated-pw"
+    assert site_secrets.changed_at("proj", BENCH, "erp.example.com") is None
+
+
+def test_a_change_to_a_site_cwcli_kept_nothing_for_records_nothing():
+    _keep("proj", "erp.example.com", "pw-1")
+    before = site_secrets.store_path().read_text()
+
+    site_secrets.changed_outside("proj", BENCH, "other.example.com")
+
+    assert site_secrets.store_path().read_text() == before
+    assert site_secrets.changed_at("proj", BENCH, "other.example.com") is None
+
+
+def test_a_change_to_every_site_marks_only_that_benches_sites():
+    _keep("proj", "a.example.com", "pw-a")
+    _keep("proj", "b.example.com", "pw-b")
+    _keep("proj", "a.example.com", "pw-other-bench", bench="/workspace/frappe-bench-2")
+
+    site_secrets.changed_outside("proj", BENCH, None)
+
+    assert site_secrets.reveal("proj", BENCH, "a.example.com") is None
+    assert site_secrets.reveal("proj", BENCH, "b.example.com") is None
+    assert site_secrets.reveal("proj", "/workspace/frappe-bench-2", "a.example.com") == (
+        "pw-other-bench"
+    )
