@@ -96,6 +96,8 @@ Exit codes: **0** success (a completed operation, including one with warnings, a
   backups settings                 The instance's backup settings: retention, safety, disk floor, schedule; TOON.
   backups capture                  Back a site up INTO the store: verified copy-out, in-bench copies removed once
   backups verify                   Re-run every check on a stored set; TOON. Exit 1 when a check fails.
+  jobs list                        Every recorded job, newest first, with what it does and its state; TOON.
+  jobs show                        One job's record and a page of its events; TOON.
   db-access check                  Which sites' database users would be refused from the container's current address.
   schedule list                    Every schedule with its next run, last result and the upcoming runs (7 days).
   schedule add                     Add a schedule (cron or once). Removals can never be scheduled.

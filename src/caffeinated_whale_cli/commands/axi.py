@@ -1670,6 +1670,139 @@ def axi_backups_list(
     )
 
 
+jobs_app = AxiTyper(help="Durable jobs (the web UI's detached work): read their state and events.")
+app.add_typer(jobs_app, name="jobs")
+
+_JOB_LIST_FIELDS = [
+    "id",
+    "verb",
+    "project",
+    "site",
+    "state",
+    "created_at",
+    "finished_at",
+    "exit_code",
+]
+_JOB_EVENT_FIELDS = ["seq", "at", "type", "phase", "ok", "stream", "message"]
+
+
+@jobs_app.command("list")
+def axi_jobs_list(
+    project: str = typer.Option(None, "--project", help="Only this instance's jobs."),
+) -> None:
+    """Every recorded job, newest first, with what it does and its state; TOON.
+
+    Jobs are the durable detached work the web UI starts, kept under the cwcli home:
+    every active job and the 100 most recent finished ones. A job's ``state`` is
+    queued, running, interrupting, succeeded, failed, interrupted, needs_choice or
+    unknown. Read one in full with ``cwcli axi jobs show <id>``.
+    """
+    from .. import jobs as job_store
+
+    rows = []
+    for record in job_store.list_jobs():
+        target = record.get("target") or {}
+        if project and target.get("project") != project:
+            continue
+        rows.append(
+            {
+                "id": record.get("id"),
+                "verb": record.get("verb"),
+                "project": target.get("project"),
+                "site": target.get("site"),
+                "state": record.get("state"),
+                "created_at": record.get("created_at"),
+                "finished_at": record.get("finished_at"),
+                "exit_code": record.get("exit_code"),
+            }
+        )
+    typer.echo(toon.table("jobs", rows, _JOB_LIST_FIELDS))
+
+
+@jobs_app.command("show")
+def axi_jobs_show(
+    job: str = typer.Argument(..., help="The job's id, from cwcli axi jobs list."),
+    after: int = typer.Option(
+        0, "--after", min=0, help="Only events after this sequence number (an earlier next_after)."
+    ),
+    limit: int = typer.Option(
+        100, "--limit", min=1, max=1000, help="At most this many events, oldest first."
+    ),
+) -> None:
+    """One job's record and a page of its events; TOON.
+
+    The record carries the job's verb, target, arguments, state, timestamps, exit
+    code, result, warnings and, when it failed, the error and cwcli's plain cause.
+    Events are returned oldest first after ``--after``, at most ``--limit`` of them;
+    ``next_after`` is the ``--after`` of the next read and ``events_remaining`` says
+    how many are still waiting, so a poller pages forward without reading the whole
+    log again (a long init writes thousands of events).
+    A job in state ``unknown`` lost its process or an output stream: its work may
+    still be running inside the instance, so it must never be retried blindly.
+    """
+    from .. import jobs as job_store
+
+    try:
+        record = job_store.read_job(job, include_events=True, after=after)
+    except CwcliError as exc:
+        shown = exc
+        if exc.code == "job.not_found" and not exc.hint:
+            shown = CwcliError(
+                exc.kind,
+                exc.code,
+                exc.message,
+                hint="list the recorded jobs with 'cwcli axi jobs list'; finished jobs past "
+                "the newest 100 are removed",
+            )
+        emit_axi_error(shown)
+        raise typer.Exit(exit_for(exc.kind)) from None
+
+    events = record.get("events") or []
+    page = events[:limit]
+    failure = record.get("error")
+    view: dict[str, Any] = {
+        "id": record.get("id"),
+        "verb": record.get("verb"),
+        "state": record.get("state"),
+        "target": record.get("target") or {},
+        "args": record.get("args") or {},
+        "origin": record.get("origin"),
+        "created_at": record.get("created_at"),
+        "started_at": record.get("started_at"),
+        "finished_at": record.get("finished_at"),
+        "exit_code": record.get("exit_code"),
+        "retryable": record.get("retryable"),
+        # The error without its detail: a command's full output already rides the events.
+        "error": (
+            {key: failure.get(key) for key in ("type", "code", "message", "hint")}
+            if isinstance(failure, dict)
+            else None
+        ),
+        "cause": record.get("cause"),
+        "choice": record.get("choice"),
+        "result": record.get("result"),
+        "event_count": record.get("event_count"),
+        "next_after": page[-1].get("seq", after) if page else after,
+        "events_remaining": len(events) - len(page),
+        "events": [_job_event_row(event) for event in page],
+    }
+    emit_result(view, warnings=record.get("warnings") or [])
+
+
+def _job_event_row(event: dict) -> dict:
+    """One event as a flat table row: the recorder's own summary fields.
+
+    A lifecycle event (job_started, job_finished) keeps its phase and ok inside
+    ``data``, so a field missing at the top falls back to it."""
+    raw = event.get("data")
+    data: dict = raw if isinstance(raw, dict) else {}
+    row = {field: event.get(field, data.get(field)) for field in _JOB_EVENT_FIELDS}
+    message = row["message"]
+    if message is not None and not isinstance(message, str):
+        row["message"] = str(message)
+    return row
+
+
 db_access_app = AxiTyper(help="Site database users vs the frappe container's address.")
 app.add_typer(db_access_app, name="db-access")
 
