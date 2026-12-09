@@ -281,14 +281,20 @@ def backup_before_drop(
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     sites_dir = cwcli_home() / "archive" / f"{project_name}_dropped_sites"
     drop_dir = sites_dir / f"{site}_{timestamp}"
+    created = False
     try:
-        sites_dir.mkdir(parents=True, exist_ok=True, mode=shared_home.dir_mode(0o700))
+        # Best-effort mode/group: in shared mode this folder may belong to another
+        # account, which only its owner can chmod. Creating our run folder below
+        # is the real proof that this caller can write here.
+        shared_home.ensure_private_dir(sites_dir)
         # Never exist_ok: the failure cleanup below may only ever remove this run's own dir.
         drop_dir.mkdir(mode=shared_home.dir_mode(0o700))
-        for d in (sites_dir, drop_dir):
-            d.chmod(shared_home.dir_mode(0o700))
-            shared_home.apply_group(d)
+        created = True
+        drop_dir.chmod(shared_home.dir_mode(0o700))
+        shared_home.apply_group(drop_dir)
     except OSError as e:
+        if created:
+            shutil.rmtree(drop_dir, ignore_errors=True)
         raise CwcliError(
             ErrorKind.PRECONDITION,
             "rm_site.backup_failed",
