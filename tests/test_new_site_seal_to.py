@@ -1,7 +1,7 @@
 """``axi new-site --generate-admin-password --seal-to <key>``.
 
 The generated Administrator password goes back to a caller whose command lines and
-output are logged (EPM through JumpServer) only sealed with RSA-OAEP-SHA256 to the
+output are logged (a remote job runner) only sealed with RSA-OAEP-SHA256 to the
 caller's public key, bound to the site by the OAEP label. These pin the key format,
 the sealed string's shape, every refusal (before any job or site exists), the
 detached job's result, and that the plain password reaches no output or job file.
@@ -26,7 +26,7 @@ from .test_app_deps_flows import _wire_new_site, world  # noqa: F401 - the fixtu
 from .test_core_apps import BENCH, container  # noqa: F401 - the fixture
 from .test_jobs import fake_spawn  # noqa: F401 - the fixture
 
-SITE = "visa-training.test.gov.gy"
+SITE = "erp.example.com"
 runner = CliRunner()
 
 
@@ -54,7 +54,7 @@ def key(keys):
 
 
 def open_sealed(sealed: str, site: str, private) -> str:
-    """EPM's decrypt, as the interface spec gives it."""
+    """The caller's decrypt, as the interface documents it."""
     version, scheme, key_id, body = sealed.split(".", 3)
     assert (version, scheme) == ("v1", "rsa-oaep-sha256")
     assert hashlib.sha256(_spki(private)).hexdigest()[:16] == key_id
@@ -88,7 +88,7 @@ class TestSealing:
         sealed = site_secrets.seal_to_key(SITE, "pw-123", key)
 
         with pytest.raises(ValueError):
-            open_sealed(sealed, "other.test.gov.gy", keys[3072])
+            open_sealed(sealed, "other.example.com", keys[3072])
 
     def test_sealing_twice_gives_two_strings_for_one_password(self, keys, key):
         first, second = (site_secrets.seal_to_key(SITE, "pw", key) for _ in range(2))

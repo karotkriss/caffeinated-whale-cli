@@ -183,8 +183,8 @@ def _drop(matches) -> None:
 # ----------------------------------------------------------------- sealing to a caller key
 
 # ``axi new-site --generate-admin-password --seal-to <key>`` also hands the generated
-# password back to a caller whose command lines and output are logged (EPM through
-# JumpServer), sealed so only the holder of the key's private half can read it.
+# password back to a caller whose command lines and output are logged (a remote job
+# runner), sealed so only the holder of the key's private half can read it.
 SEAL_SCHEME = "v1.rsa-oaep-sha256"
 _SEAL_KEY_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 
