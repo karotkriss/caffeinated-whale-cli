@@ -12,6 +12,8 @@ verified, and report the honest ``ok`` either way).
 from __future__ import annotations
 
 import io
+import os
+import stat
 import tarfile
 import types
 from pathlib import Path
@@ -287,45 +289,6 @@ class TestKeptAdminPassword:
 
         assert result.data.ok is True
         assert "site_secrets.not_forgotten" in [w.code for w in result.warnings]
-
-
-class TestSharedArchiveFolder:
-    """On a shared install the instance's archive folder belongs to whichever member
-    dropped a site first; only that owner may chmod it, but every member may create in it."""
-
-    def test_a_group_writable_folder_another_member_owns_is_used_as_it_is(
-        self, container, tmp_path, monkeypatch
-    ):
-        monkeypatch.setenv("CWCLI_HOME", str(tmp_path / "home"))
-        sites_dir = tmp_path / "archive" / "proj_dropped_sites"
-        sites_dir.mkdir(parents=True)
-        sites_dir.chmod(0o775)
-        real_chmod = Path.chmod
-
-        def chmod(self, mode, *args, **kwargs):
-            if self == sites_dir:  # what the kernel answers a non-owner
-                raise PermissionError(1, "Operation not permitted", str(self))
-            return real_chmod(self, mode, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "chmod", chmod)
-        # Another member created the folder: it is not this user's.
-        monkeypatch.setattr(core_rm_site.os, "getuid", lambda: sites_dir.stat().st_uid + 1)
-
-        result = core_rm_site.drop_site("proj", SITE, consent=True)
-
-        assert result.status is Status.OK and result.data.ok is True
-        assert sites_dir.stat().st_mode & 0o777 == 0o775
-        assert [p for p in sites_dir.iterdir() if p.name.startswith(f"{SITE}_")]
-
-    def test_a_folder_this_user_owns_still_gets_its_mode(self, container, tmp_path, monkeypatch):
-        monkeypatch.setenv("CWCLI_HOME", str(tmp_path / "home"))
-        sites_dir = tmp_path / "archive" / "proj_dropped_sites"
-        sites_dir.mkdir(parents=True)
-        sites_dir.chmod(0o755)
-
-        core_rm_site.drop_site("proj", SITE, consent=True)
-
-        assert sites_dir.stat().st_mode & 0o777 == 0o700
 
 
 # --------------------------------------------------------------------------- success
@@ -673,6 +636,89 @@ class TestBackupGate:
 
         assert exc.value.code == "rm_site.backup_missing"
         assert not any("drop-site" in str(c) for c in container.calls)
+
+
+# ---------------------------------------------------------- shared-mode archive tree
+
+
+class TestSharedArchiveOwnedByAnotherAccount:
+    """A group member removes a site in an archive folder another account created first.
+
+    On a shared install ``<archive>/<project>_dropped_sites`` belongs to whoever
+    created it (the service user, root, or another member). Only a folder's owner
+    may chmod it, so re-asserting its mode used to fail every other member's
+    removal with ``rm_site.backup_failed``, and the failure left the empty run
+    folder behind. Ownership is modelled by refusing ``chmod``/``chown`` with
+    ``EPERM`` on the folders the caller does not own.
+    """
+
+    @pytest.fixture()
+    def shared_tree(self, monkeypatch, tmp_path):
+        from caffeinated_whale_cli.utils import shared_home
+
+        sites_dir = tmp_path / "archive" / "proj_dropped_sites"
+        sites_dir.mkdir(parents=True)
+        sites_dir.chmod(0o2770)
+        monkeypatch.setattr(shared_home, "shared_mode", lambda: True)
+        monkeypatch.setattr(shared_home, "gid", lambda: sites_dir.stat().st_gid)
+
+        foreign: set[Path] = {sites_dir}
+        real_chmod, real_chown = os.chmod, os.chown
+
+        def _owner_only(real):
+            def wrapper(path, *args, **kwargs):
+                if Path(path) in foreign:
+                    raise PermissionError(1, "Operation not permitted", str(path))
+                return real(path, *args, **kwargs)
+
+            return wrapper
+
+        monkeypatch.setattr(os, "chmod", _owner_only(real_chmod))
+        monkeypatch.setattr(os, "chown", _owner_only(real_chown))
+        return sites_dir, foreign
+
+    def test_a_member_drops_a_site_in_a_folder_another_account_owns(
+        self, container, shared_tree, monkeypatch, tmp_path
+    ):
+        sites_dir, _foreign = shared_tree
+        # A fresh backup store, so where the verified backup lands never depends on
+        # what an earlier test already adopted into the session's store.
+        monkeypatch.setenv("CWCLI_HOME", str(tmp_path / "home"))
+
+        result = core_rm_site.drop_site("proj", SITE, consent=True)
+
+        assert result.data.ok is True
+        assert any("drop-site" in str(c) for c in container.calls)
+        (drop_dir,) = sites_dir.iterdir()
+        # The run folder this member created is secured for the next member.
+        assert stat.S_IMODE(drop_dir.stat().st_mode) == 0o2770
+        # The verified backup was kept, in the store beside every other set.
+        from caffeinated_whale_cli.core import backup_store
+
+        newest = backup_store.list_sets("proj", SITE)[0]
+        assert newest.reason == "before-removal"
+        assert (Path(newest.path) / DUMP).read_bytes() == b"DBDUMPBYTES"
+
+    def test_an_unsecurable_own_run_folder_drops_nothing_and_is_removed(
+        self, container, shared_tree, monkeypatch
+    ):
+        sites_dir, foreign = shared_tree
+        real_mkdir = Path.mkdir
+
+        def _mkdir(self, *args, **kwargs):
+            real_mkdir(self, *args, **kwargs)
+            if self.parent == sites_dir:
+                foreign.add(self)  # its own run folder cannot be secured
+
+        monkeypatch.setattr(Path, "mkdir", _mkdir)
+
+        with pytest.raises(CwcliError) as exc:
+            core_rm_site.drop_site("proj", SITE, consent=True)
+
+        assert exc.value.code == "rm_site.backup_failed"
+        assert "Could not create the host archive directory" in exc.value.message
+        assert not any("drop-site" in str(c) for c in container.calls)
+        assert list(sites_dir.iterdir()) == []
 
 
 # ------------------------------------------------------------------ root password

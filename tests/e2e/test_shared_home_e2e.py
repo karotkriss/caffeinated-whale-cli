@@ -1,6 +1,6 @@
 """Committed two-uid E2E for the opt-in shared/multi-user home.
 
-Proves, with REAL distinct uids, the two properties the shared-home design exists
+Proves, with REAL distinct uids, the properties the shared-home design exists
 to deliver (scout report `cwcli-shared-home-multiuser` §2 / §7 Tests):
 
 1. a second user (in the ``cwcli`` group) can drive shared cwcli state - read the
@@ -9,7 +9,10 @@ to deliver (scout report `cwcli-shared-home-multiuser` §2 / §7 Tests):
    0700/0600 modes cause today, repro rows 1-3);
 2. the credential socket is group-gated: a ``cwcli``-group member connects, a
    non-member is REFUSED at ``connect()`` - closing the world-connectable
-   ``0666`` socket leak (repro row 5).
+   ``0666`` socket leak (repro row 5);
+3. ``rm-site``/``rm-bench``'s pre-drop backup works for any group member, even in
+   a ``<project>_dropped_sites`` folder another member created (only its owner
+   may chmod it, which used to fail every other member's removal).
 
 Everything runs inside ONE throwaway ``python:3.12-slim`` container where the
 test process is root (so it can create the group + three real uids and provision
@@ -81,6 +84,38 @@ except Exception as e: print("CONNECT_ERR:" + type(e).__name__)'
 printf 'BOB_SOCKET='; su - bob     -c "python -c '$CONN'"
 printf 'MALLORY_SOCKET='; su - mallory -c "python -c '$CONN'"
 kill %1 2>/dev/null || true
+
+# (3) rm-site's verified backup lands in an archive folder ANOTHER member created:
+# alice backs up first (creating proj_dropped_sites, owned by her), then bob, who
+# can only re-assert that folder's mode as its owner could. A stand-in container
+# serves one non-empty dump; the host-side archive handling is the real code.
+cat > /tmp/rmsite.py <<'PY'
+import io, tarfile
+from caffeinated_whale_cli.core import rm_site
+from caffeinated_whale_cli.core.errors import CwcliError
+from caffeinated_whale_cli.utils import shared_home
+shared_home.apply_process_umask()  # what every cwcli invocation does first
+DUMP = "20261024_120000-task_localhost-database.sql.gz"
+class Container:
+    def exec_run(self, cmd, workdir=None, **kwargs):
+        return 0, (b"ok" if "backup --with-files" in cmd else DUMP.encode())
+    def get_archive(self, path):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            info = tarfile.TarInfo(DUMP); info.size = 4
+            tar.addfile(info, io.BytesIO(b"DUMP"))
+        return [buf.getvalue()], {}
+try:
+    rm_site.backup_before_drop(Container(), "proj", "/workspace/frappe-bench", "task.localhost")
+    print("RMSITE_BACKUP_OK")
+except CwcliError as e:
+    print("RMSITE_BACKUP_FAIL", e.code, e.message, e.detail)
+PY
+printf 'ALICE_RMSITE='; su - alice -c 'python /tmp/rmsite.py'
+printf 'BOB_RMSITE='; su - bob -c 'python /tmp/rmsite.py'
+echo "DROPPED_SITES_OWNER=$(stat -c %U /var/lib/cwcli/archive/proj_dropped_sites)"
+echo "RUN_FOLDERS=$(find /var/lib/cwcli/archive/proj_dropped_sites -mindepth 1 -maxdepth 1 -type d | wc -l)"
+echo "BOB_RUN_FOLDER=$(find /var/lib/cwcli/archive/proj_dropped_sites -mindepth 1 -maxdepth 1 -user bob -printf '%m:%g')"
 echo DONE
 """
 
@@ -126,3 +161,11 @@ def test_two_uids_share_state_and_the_socket_is_group_gated():
     assert "SOCKET_MODE=0o660" in out, out
     assert "BOB_SOCKET=CONNECT_OK" in out, out
     assert "MALLORY_SOCKET=CONNECT_DENIED" in out, out
+
+    # (3) a member backs up into a dropped-sites folder another member owns, and
+    # the run folder it creates is setgid group-writable for the next member.
+    assert "ALICE_RMSITE=RMSITE_BACKUP_OK" in out, out
+    assert "DROPPED_SITES_OWNER=alice" in out, out
+    assert "BOB_RMSITE=RMSITE_BACKUP_OK" in out, out
+    assert "RUN_FOLDERS=2" in out, out
+    assert "BOB_RUN_FOLDER=2770:cwcli" in out, out
