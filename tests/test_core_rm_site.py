@@ -583,8 +583,13 @@ class TestSharedArchiveOwnedByAnotherAccount:
         monkeypatch.setattr(os, "chown", _owner_only(real_chown))
         return sites_dir, foreign
 
-    def test_a_member_drops_a_site_in_a_folder_another_account_owns(self, container, shared_tree):
+    def test_a_member_drops_a_site_in_a_folder_another_account_owns(
+        self, container, shared_tree, monkeypatch, tmp_path
+    ):
         sites_dir, _foreign = shared_tree
+        # A fresh backup store, so where the verified backup lands never depends on
+        # what an earlier test already adopted into the session's store.
+        monkeypatch.setenv("CWCLI_HOME", str(tmp_path / "home"))
 
         result = core_rm_site.drop_site("proj", SITE, consent=True)
 
@@ -593,7 +598,12 @@ class TestSharedArchiveOwnedByAnotherAccount:
         (drop_dir,) = sites_dir.iterdir()
         # The run folder this member created is secured for the next member.
         assert stat.S_IMODE(drop_dir.stat().st_mode) == 0o2770
-        assert (drop_dir / "backups" / DUMP).read_bytes() == b"DBDUMPBYTES"
+        # The verified backup was kept, in the store beside every other set.
+        from caffeinated_whale_cli.core import backup_store
+
+        newest = backup_store.list_sets("proj", SITE)[0]
+        assert newest.reason == "before-removal"
+        assert (Path(newest.path) / DUMP).read_bytes() == b"DBDUMPBYTES"
 
     def test_an_unsecurable_own_run_folder_drops_nothing_and_is_removed(
         self, container, shared_tree, monkeypatch
