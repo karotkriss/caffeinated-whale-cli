@@ -25,10 +25,14 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..utils import config_utils, shared_home
 from . import integrations
 from .errors import CwcliError, ErrorKind
+
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 
 
 def store_path() -> Path:
@@ -174,3 +178,100 @@ def _drop(matches) -> None:
         kept = {key: entry for key, entry in data.items() if not matches(key)}
         if len(kept) != len(data):
             _save(kept)
+
+
+# ----------------------------------------------------------------- sealing to a caller key
+
+# ``axi new-site --generate-admin-password --seal-to <key>`` also hands the generated
+# password back to a caller whose command lines and output are logged (EPM through
+# JumpServer), sealed so only the holder of the key's private half can read it.
+SEAL_SCHEME = "v1.rsa-oaep-sha256"
+_SEAL_KEY_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+
+
+def _seal_key_invalid(reason: str) -> CwcliError:
+    return CwcliError(
+        ErrorKind.USAGE,
+        "new_site.seal_key_invalid",
+        f"--seal-to is not a key cwcli can seal to: {reason}.",
+        hint="pass the base64url (no padding) DER SubjectPublicKeyInfo of an RSA-3072 or "
+        "RSA-4096 key with exponent 65537",
+    )
+
+
+def _load_seal_key(key: str) -> tuple[RSAPublicKey, str]:
+    """The RSA public key ``key`` encodes, and its key id, or a ``seal_key_invalid`` error."""
+    import base64
+    import hashlib
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    if not isinstance(key, str) or not key or not set(key) <= _SEAL_KEY_CHARS:
+        raise _seal_key_invalid("it is not base64url")
+    if not 400 <= len(key) <= 800:
+        raise _seal_key_invalid("it is not 400 to 800 characters")
+    try:
+        der = base64.urlsafe_b64decode(key + "=" * (-len(key) % 4))
+    except ValueError:
+        raise _seal_key_invalid("it is not base64url") from None
+    try:
+        public = serialization.load_der_public_key(der)
+        spki = public.public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    except (ValueError, TypeError):
+        raise _seal_key_invalid("it is not a DER SubjectPublicKeyInfo") from None
+    if spki != der:  # load_der_public_key also takes a bare PKCS#1 RSAPublicKey
+        raise _seal_key_invalid("it is not a DER SubjectPublicKeyInfo")
+    if not isinstance(public, rsa.RSAPublicKey):
+        raise _seal_key_invalid("it is not an RSA key")
+    if public.key_size not in (3072, 4096):
+        raise _seal_key_invalid(
+            f"the RSA key has {public.key_size} bits; 3072 or 4096 are accepted"
+        )
+    exponent = public.public_numbers().e
+    if exponent != 65537:
+        raise _seal_key_invalid(f"the public exponent is {exponent}; 65537 is required")
+    return public, hashlib.sha256(der).hexdigest()[:16]
+
+
+def check_seal_key(key: str) -> str:
+    """The key id of a ``--seal-to`` key (16 hex characters of SHA-256 over its DER
+    SubjectPublicKeyInfo); raises ``new_site.seal_key_invalid`` for any other value."""
+    return _load_seal_key(key)[1]
+
+
+def seal_label(site: str) -> bytes:
+    """The OAEP label that binds a sealed password to ``site``."""
+    return f"cwcli/new-site/admin-password/v1|{site}".encode()
+
+
+def seal_to_key(site: str, password: str, key: str) -> str:
+    """``password`` sealed to ``key`` with RSA-OAEP (SHA-256, MGF1-SHA-256, the site's
+    label): ``v1.rsa-oaep-sha256.<key id>.<base64url ciphertext>``. A failure names only
+    the exception class, never the password or the exception's text."""
+    import base64
+
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    public, key_id = _load_seal_key(key)
+    try:
+        ciphertext = public.encrypt(
+            password.encode(),
+            padding.OAEP(
+                mgf=padding.MGF1(hashes.SHA256()),
+                algorithm=hashes.SHA256(),
+                label=seal_label(site),
+            ),
+        )
+    except Exception as e:  # noqa: BLE001 - reported by class name only, never its text
+        raise CwcliError(
+            ErrorKind.INTERNAL,
+            "new_site.seal_failed",
+            f"cwcli could not seal the Administrator password: {type(e).__name__}.",
+            hint="nothing was created; report this",
+        ) from None
+    body = base64.urlsafe_b64encode(ciphertext).decode("ascii").rstrip("=")
+    return f"{SEAL_SCHEME}.{key_id}.{body}"

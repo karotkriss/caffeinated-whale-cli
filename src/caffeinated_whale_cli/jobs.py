@@ -1685,6 +1685,11 @@ def _dispatch(
             ignore_frappe_range=args.get("ignore_frappe_range") is True,
             # The arg name avoids the words the secret-free spec refuses.
             keep_admin_password=args.get("remember_generated_admin") is True,
+            seal_to=(
+                args["seal_generated_admin_to"]
+                if isinstance(args.get("seal_generated_admin_to"), str)
+                else None
+            ),
             on_event=emit,
         )
         if result.data is not None:

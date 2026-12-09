@@ -54,6 +54,7 @@ from ..core import rm as core_rm
 from ..core import rm_bench as core_rm_bench
 from ..core import rm_site as core_rm_site
 from ..core import scale as core_scale
+from ..core import site_secrets as core_site_secrets
 from ..core import start as core_start
 from ..core import status as core_status
 from ..core import stop as core_stop
@@ -984,6 +985,13 @@ def axi_new_site(
         help="cwcli makes the Administrator password and keeps it sealed on this machine "
         "(never printed); an Admin reads it on the web UI's site page.",
     ),
+    seal_to: str = typer.Option(
+        None,
+        "--seal-to",
+        help="Also return the generated Administrator password sealed to this RSA public key "
+        "(base64url DER SubjectPublicKeyInfo, 3072 or 4096 bits) as admin_password_sealed; "
+        "needs --generate-admin-password. The password itself is still never printed.",
+    ),
     detach: bool = typer.Option(False, "--detach", help=_DETACH_HELP),
     request_id: str = typer.Option(None, "--request-id", help=_REQUEST_ID_HELP),
 ) -> None:
@@ -999,6 +1007,11 @@ def axi_new_site(
     instead of printing it (`admin_password_kept: true`); an Admin reads it on the
     web UI's site page. It cannot be combined with a given password.
 
+    `--seal-to <key>` also returns that password as `admin_password_sealed`, sealed
+    with RSA-OAEP-SHA256 to the caller's public key (base64url DER
+    SubjectPublicKeyInfo, RSA-3072 or RSA-4096), so only the key's holder can read it;
+    the key is checked before any job or site exists.
+
     `--detach` starts the creation as a durable job and returns its id at once
     (`job`, `state`, `reused`); `cwcli axi jobs show <id>` follows it. With
     `--request-id`, repeating the call returns the job it already started.
@@ -1008,6 +1021,16 @@ def axi_new_site(
 
     _refuse_request_id_without_detach(request_id, detach)
     given = admin_password or _os.environ.get("CWCLI_ADMIN_PASSWORD")
+    if not isinstance(seal_to, str):  # a direct call (tests) leaves Typer's default object
+        seal_to = None
+    if seal_to is not None:
+        try:
+            if not generate_admin_password or given:
+                raise core_new_site.seal_needs_generated()
+            core_site_secrets.check_seal_key(seal_to)
+        except CwcliError as error:
+            emit_axi_error(error)
+            raise typer.Exit(exit_for(error.kind)) from None
     if generate_admin_password and given:
         emit_axi_error(
             CwcliError(
@@ -1043,6 +1066,8 @@ def axi_new_site(
                 "with_deps": with_deps is True,
                 "dep_sources": _axi_dep_sources(dep_source),
                 "remember_generated_admin": generate_admin_password,
+                # The arg name avoids the words the secret-free spec refuses; the key is public.
+                **({"seal_generated_admin_to": seal_to} if seal_to is not None else {}),
             },
             request_id=request_id,
             secret_values={"admin_password": password, "db_root_password": db_root},
@@ -1060,6 +1085,7 @@ def axi_new_site(
             developer_mode=dev_mode,
             db_root_password=db_root,
             keep_admin_password=generate_admin_password,
+            seal_to=seal_to,
         )
     except CwcliError as error:
         emit_axi_error(error)

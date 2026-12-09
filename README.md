@@ -3293,6 +3293,8 @@ cwcli axi jobs interrupt <job-id>
 # Start long work as a durable job and return at once; repeating the call with the
 # same --request-id returns the job it already started.
 cwcli axi new-site my-project erp.example.com --generate-admin-password --detach --request-id op-41
+# The same, also returning the generated password sealed to the caller's RSA key.
+cwcli axi new-site my-project erp.example.com --generate-admin-password --seal-to MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA... --detach --request-id op-43
 cwcli axi apps install my-project https://git.example.org/me/my_app.git --site erp.example.com --if-not-present --detach
 cwcli axi rm-site my-project erp.example.com --yes --if-present --detach --request-id op-42
 
@@ -3323,6 +3325,16 @@ A change made later inside the site is not reflected there.
 Resetting it with `cwcli run <project> --site <site> set-admin-password <password>` (or `-i` with no password, so bench asks for it) replaces the kept password with the date of that change, and the site page shows "Changed outside CWUI on <date>".
 Dropping the site, or removing the instance with its volumes, forgets it, and so does a restore that sets a new Administrator password.
 Cloning or moving the site carries it to the copy.
+
+`--seal-to <key>` (only with `--generate-admin-password`) also returns that password to a remote caller, sealed so only the holder of the key's private half can read it; the plain password still never appears in any output, log or job file.
+The key is the base64url encoding, without `=` padding, of the DER SubjectPublicKeyInfo of an RSA public key with a 3072- or 4096-bit modulus and exponent 65537 (563 or 734 characters, always starting `MII`), so it is one shell word that needs no quoting.
+The report, and with `--detach` the job's result in `cwcli axi jobs show`, carries `admin_password_sealed: v1.rsa-oaep-sha256.<key id>.<ciphertext>`, where `<key id>` is the first 16 lowercase hex characters of SHA-256 over the key's DER bytes and `<ciphertext>` is base64url without padding; without `--seal-to` it is `null`.
+The password is encrypted with RSA-OAEP using SHA-256 and MGF1-SHA-256, with the OAEP label `cwcli/new-site/admin-password/v1|<site>`, so a sealed password cannot be passed off as another site's; decrypt with the same label.
+OAEP is randomised, so sealing the same password twice gives two different strings, and a retried job seals it again: read the latest successful result.
+cwcli still keeps its own sealed copy as above (`admin_password_kept: true`).
+`--seal-to` without `--generate-admin-password`, or with a given password, is `new_site.seal_needs_generated` (exit 2); a value that is not such a key is `new_site.seal_key_invalid` (exit 2) naming why; an encryption failure is `new_site.seal_failed` (exit 1).
+Each of these refuses before any job or site exists.
+The key is part of the job's arguments, so repeating a `--request-id` with another key is a `job.request_id_reused` conflict.
 
 `cwcli axi publish <project> <site> [--bench]` publishes a site at its own name, the same steps as the web UI's Publish site: the DNS record through Cloudflare DNS, the proxy host and its Let's Encrypt certificate through Nginx Proxy Manager, then a check that `https://<site>/api/method/ping` answers.
 It uses the integrations that are on (Settings > Integrations); with neither on it refuses, exit 1.
