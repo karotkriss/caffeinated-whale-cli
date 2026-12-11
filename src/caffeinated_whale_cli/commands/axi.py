@@ -2630,7 +2630,7 @@ def axi_apps_plan(
     A repository is identified by its package name, read as bench reads it
     (pyproject.toml, then setup.cfg, then setup.py), because bench renames a fresh
     clone to that name. A repository whose package the bench already holds from
-    another repository is `app.package_clash`, two requested repositories with one
+    another repository is `app.package_clash`, two repositories in one plan with one
     package name are `app.package_duplicate`, and a `requires-python` or
     `engines.node` the bench's Python or node does not meet is
     `app.python_range_mismatch` or `app.node_range_mismatch`: each is a blocker,

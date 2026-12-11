@@ -1345,6 +1345,9 @@ An app already on the bench is read from that copy; any other app is read from i
 Each range is compared with the version on the bench in bench's own dialect (semantic_version's `SimpleSpec`, so `>=16.0.0` does not accept a `16.0.0-dev` Frappe), and a range bench cannot parse (a space-separated `">=15.0.0 <16.0.0"`) is refused, because bench stops on it too.
 A Frappe range that does not fit the bench refuses the install with nothing fetched and names the `version-N` branch to pick; `--ignore-frappe-range` installs anyway when you know the declared range is wrong.
 A range that names another app (`toolkit = ">=0.22.0"`) and does not fit is refused too, with no override: cwcli never switches another app's branch as part of an install, because that moves it for every site on the bench.
+A repository is identified by its package name, read as bench reads it (`pyproject.toml`, then `setup.cfg`, then `setup.py`), because `bench get-app` renames a fresh clone to that name.
+A repository whose package name the bench already holds from another repository (for example a fork whose `pyproject.toml` declares `name = "erpnext"`) is refused before it is cloned, as are two repositories in one plan that declare the same package name: bench would clone them and then fail renaming the clone onto the existing app folder.
+A fetched app whose `requires-python` or `engines.node` (in `package.json`) the bench's Python or Node does not meet is refused too, because bench's pip and yarn installs would fail after the clone; a version that could not be compared is reported as a note.
 A required app that the bench does not have, or that a target site does not have installed, is shown as an ordered plan, dependencies first, and fetched and installed only with your consent: a terminal shows the plan and asks once, `--with-deps` answers yes for a script, and a script without it refuses with exit 1 and names the flag.
 cwcli finds a missing required app in the apps catalog only (your GitHub, every glab host, and Frappe's marketplace index), never by guessing a repository name; an `org/repo` entry only narrows the catalog match to that repository.
 A required app the catalog does not hold refuses the install as not found in your app sources: add its source to the apps catalog, or fetch it yourself with `--fetch-only`.
@@ -3258,11 +3261,9 @@ cwcli axi apps install frappe-one booking --site erp.localhost --with-deps
 
 # Read-only: what installing an app would do, as TOON (the order, each range
 # against the bench, where each required app comes from). Exit 1 when it would refuse.
-# A repository is identified by its package name, read as bench reads it (pyproject.toml,
-# then setup.cfg, then setup.py). Blockers include a package the bench already holds from
-# another repository (app.package_clash), two requested repositories with one package
-# (app.package_duplicate), and a requires-python or engines.node the bench cannot meet
-# (app.python_range_mismatch, app.node_range_mismatch); install refuses the same, before any clone.
+# The package-name and Python/Node refusals described under apps install are the
+# blockers app.package_clash, app.package_duplicate, app.python_range_mismatch and
+# app.node_range_mismatch; install refuses the same, before any clone.
 cwcli axi apps plan frappe-one https://github.com/me/myapp --site erp.localhost --branch develop
 
 # Provision a new instance, bench, and site; the report prints as ONE TOON
