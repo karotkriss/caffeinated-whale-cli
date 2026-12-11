@@ -454,9 +454,10 @@ def install_apps(
             **answers,
         )
 
-    # Before anything is fetched, the app's Frappe range and required apps are checked
-    # at the ref that will land: a mismatch refuses, missing required apps are asked
-    # about (a terminal) or refused naming --with-deps (a script).
+    # Before anything is fetched, the app's Frappe range, required apps, package name
+    # and Python/Node needs are checked at the ref that will land: a mismatch or a
+    # package the bench already holds from another repository refuses, missing
+    # required apps are asked about (a terminal) or refused naming --with-deps (a script).
     try:
         result = deps_ui.run_with_answers(
             _install,

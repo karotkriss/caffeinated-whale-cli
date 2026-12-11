@@ -51,8 +51,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import operator
-import re
 import shlex
 import time
 from dataclasses import dataclass
@@ -61,7 +59,9 @@ import toml
 
 from . import bench_ops, bench_read
 from .app_deps import app_version
+from .app_deps import npm_satisfies as _npm_satisfies
 from .app_deps import parsed as _parsed
+from .app_deps import pep440_contains as _pep440_contains
 from .app_deps import semver as _semver
 from .app_deps import simple_spec as _simple_spec
 from .app_deps import spec_floor_major as _spec_floor_major
@@ -1011,84 +1011,8 @@ def script_argv(
 # Each version check in the dialect of the tool that makes it: requires-python is PEP
 # 440 (uv, and pip), engines.node is node-semver (yarn v1), and
 # [tool.bench.frappe-dependencies] is semantic_version's SimpleSpec (bench itself). A
-# spec or version these do not read is UNVERIFIED, never a guess either way.
-
-_CMP = {"=": operator.eq, "<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
-_NPM_OP = re.compile(r"<=|>=|<|>|=|\^|~>?")
-_NPM_PART = re.compile(
-    r"^[v=]*(\d+|[xX*])(?:\.(\d+|[xX*])(?:\.(\d+|[xX*]))?)?(?:\+[0-9A-Za-z.-]+)?$"
-)
-
-
-def _pep440_contains(spec: str, version: str) -> bool | None:
-    from packaging.specifiers import InvalidSpecifier, SpecifierSet
-    from packaging.version import InvalidVersion, Version
-
-    try:
-        return SpecifierSet(spec).contains(Version(version), prereleases=True)
-    except (InvalidSpecifier, InvalidVersion):
-        return None
-
-
-def _npm_bounds(op: str, text: str) -> list[tuple[str, tuple[int, ...]]] | None:
-    """One node-semver comparator as plain bounds on X.Y.Z (None: not read here)."""
-    match = _NPM_PART.match(text or "*")
-    if not match:
-        return None
-    parts: list[int | None] = []
-    for part in match.groups():  # after the first wildcard, everything is one
-        parts.append(int(part) if part and part.isdigit() and None not in parts else None)
-    a, b, c = parts
-    if a is None:  # "*": anything, but as an exclusive bound nothing satisfies it
-        return [("<", (0, 0, 0))] if op in ("<", ">") else []
-    low = (a, b or 0, c or 0)
-    above = (a + 1, 0, 0) if b is None else (a, b + 1, 0)  # the first version past a partial
-    if op in ("", "="):
-        return [("=", low)] if c is not None else [(">=", low), ("<", above)]
-    if op == "^":
-        if a or b is None:
-            high = (a + 1, 0, 0)
-        elif b or c is None:
-            high = (0, b + 1, 0)
-        else:
-            high = (0, 0, c + 1)
-        return [(">=", low), ("<", high)]
-    if op.startswith("~"):
-        return [(">=", low), ("<", above)]
-    if op in (">=", "<"):
-        return [(op, low)]
-    if op == ">":
-        return [(">", low)] if c is not None else [(">=", above)]
-    return [("<=", low)] if c is not None else [("<", above)]  # "<="
-
-
-def _npm_split(token: str) -> tuple[str, str]:
-    op = _NPM_OP.match(token)
-    return (op.group(0), token[op.end() :]) if op else ("", token)
-
-
-def _npm_satisfies(spec: str, version: str) -> bool | None:
-    """node-semver's ``satisfies`` for a release version: yarn v1's engines check."""
-    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", version.strip())
-    if not match:
-        return None
-    have = tuple(int(n) for n in match.groups())
-    # node-semver reads ">= 18" as ">=18", and "A - B" as an inclusive range.
-    for alternative in re.sub(r"(<=|>=|<|>|=|\^|~>?)\s+", r"\1", spec).split("||"):
-        tokens = alternative.split()
-        if len(tokens) == 3 and tokens[1] == "-":
-            pairs = [(">=", tokens[0]), ("<=", tokens[2])]
-        else:
-            pairs = [_npm_split(token) for token in tokens] or [("", "*")]
-        bounds = []
-        for op, text in pairs:
-            found = _npm_bounds(op or "", text)
-            if found is None:
-                return None
-            bounds += found
-        if all(_CMP[op](have, bound) for op, bound in bounds):
-            return True
-    return False
+# spec or version these do not read is UNVERIFIED, never a guess either way. The PEP 440
+# and node-semver checks live in core.app_deps, which the install plan shares.
 
 
 def _content_facts(record: dict) -> list[dict]:

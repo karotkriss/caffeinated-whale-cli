@@ -11,6 +11,13 @@ A Frappe app declares two things about what it needs:
   already on the bench; a missing one fails the install, and ``bench update`` and
   ``migrate`` never look at the list at all.
 
+A repository also lands under a name: bench get-app clones it into ``apps/<repo>`` and
+then renames the clone to its package name (pyproject.toml, then setup.cfg, then
+setup.py), so a repository whose package the bench already holds from another
+repository fails after the clone (``Directory not empty``), and its pip and yarn
+installs fail after the clone too when the bench's Python or node does not meet its
+``requires-python`` or ``engines.node``.
+
 This module is the ONE rule every surface shares: :func:`build_plan` reads both
 declarations at the exact ref that will land (the bench's own copy for an app already
 there, else the remote ref read on the host), compares the ranges with the bench in
@@ -28,7 +35,9 @@ never given a constraint it did not state.
 from __future__ import annotations
 
 import ast
+import configparser
 import json
+import operator
 import re
 import subprocess
 import tempfile
@@ -166,6 +175,88 @@ def spec_floor_major(spec: str) -> int | None:
     return None
 
 
+# requires-python is PEP 440 (uv, and pip) and engines.node is node-semver (yarn v1, and
+# pnpm for a project's own engines). Promoted here from core.update_preflight, which
+# imports them back. A spec or version these do not read is None, never a guess.
+
+_CMP = {"=": operator.eq, "<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
+_NPM_OP = re.compile(r"<=|>=|<|>|=|\^|~>?")
+_NPM_PART = re.compile(
+    r"^[v=]*(\d+|[xX*])(?:\.(\d+|[xX*])(?:\.(\d+|[xX*]))?)?(?:\+[0-9A-Za-z.-]+)?$"
+)
+
+
+def pep440_contains(spec: str, version: str) -> bool | None:
+    from packaging.specifiers import InvalidSpecifier, SpecifierSet
+    from packaging.version import InvalidVersion, Version
+
+    try:
+        return SpecifierSet(spec).contains(Version(version), prereleases=True)
+    except (InvalidSpecifier, InvalidVersion):
+        return None
+
+
+def _npm_bounds(op: str, text: str) -> list[tuple[str, tuple[int, ...]]] | None:
+    """One node-semver comparator as plain bounds on X.Y.Z (None: not read here)."""
+    match = _NPM_PART.match(text or "*")
+    if not match:
+        return None
+    parts: list[int | None] = []
+    for part in match.groups():  # after the first wildcard, everything is one
+        parts.append(int(part) if part and part.isdigit() and None not in parts else None)
+    a, b, c = parts
+    if a is None:  # "*": anything, but as an exclusive bound nothing satisfies it
+        return [("<", (0, 0, 0))] if op in ("<", ">") else []
+    low = (a, b or 0, c or 0)
+    above = (a + 1, 0, 0) if b is None else (a, b + 1, 0)  # the first version past a partial
+    if op in ("", "="):
+        return [("=", low)] if c is not None else [(">=", low), ("<", above)]
+    if op == "^":
+        if a or b is None:
+            high = (a + 1, 0, 0)
+        elif b or c is None:
+            high = (0, b + 1, 0)
+        else:
+            high = (0, 0, c + 1)
+        return [(">=", low), ("<", high)]
+    if op.startswith("~"):
+        return [(">=", low), ("<", above)]
+    if op in (">=", "<"):
+        return [(op, low)]
+    if op == ">":
+        return [(">", low)] if c is not None else [(">=", above)]
+    return [("<=", low)] if c is not None else [("<", above)]  # "<="
+
+
+def _npm_split(token: str) -> tuple[str, str]:
+    op = _NPM_OP.match(token)
+    return (op.group(0), token[op.end() :]) if op else ("", token)
+
+
+def npm_satisfies(spec: str, version: str) -> bool | None:
+    """node-semver's ``satisfies`` for a release version: yarn v1's engines check."""
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", version.strip())
+    if not match:
+        return None
+    have = tuple(int(n) for n in match.groups())
+    # node-semver reads ">= 18" as ">=18", and "A - B" as an inclusive range.
+    for alternative in re.sub(r"(<=|>=|<|>|=|\^|~>?)\s+", r"\1", spec).split("||"):
+        tokens = alternative.split()
+        if len(tokens) == 3 and tokens[1] == "-":
+            pairs = [(">=", tokens[0]), ("<=", tokens[2])]
+        else:
+            pairs = [_npm_split(token) for token in tokens] or [("", "*")]
+        bounds = []
+        for op, text in pairs:
+            found = _npm_bounds(op or "", text)
+            if found is None:
+                return None
+            bounds += found
+        if all(_CMP[op](have, bound) for op, bound in bounds):
+            return True
+    return False
+
+
 # --------------------------------------------------------------------- the declarations
 
 
@@ -199,6 +290,31 @@ def app_version(pyproject_text: object, init_text: object) -> str | None:
         return version.strip()
     match = _INIT_VERSION.search(init_text) if isinstance(init_text, str) else None
     return match.group(1) if match else None
+
+
+# bench/utils/app.py get_app_name's own setup.py fallback, verbatim.
+_SETUP_PY_NAME = re.compile(r"name\s*=\s*['\"](.*)['\"]")
+
+
+def package_name(
+    pyproject_text: object, setup_cfg_text: object, setup_py_text: object
+) -> str | None:
+    """The Python package name bench renames a fresh clone to (bench/utils/app.py
+    ``get_app_name``): ``[project].name`` in pyproject.toml, else ``[metadata] name`` in
+    setup.cfg, else the first ``name = "..."`` in setup.py, by bench's own regex. None
+    when none says."""
+    name = table(parsed(pyproject_text, toml.loads) or {}, "project").get("name")
+    if not (isinstance(name, str) and name.strip()) and isinstance(setup_cfg_text, str):
+        config = configparser.ConfigParser(interpolation=None)
+        try:
+            config.read_string(setup_cfg_text)
+            name = config.get("metadata", "name", fallback=None)
+        except configparser.Error:
+            name = None
+    if not (isinstance(name, str) and name.strip()) and isinstance(setup_py_text, str):
+        match = _SETUP_PY_NAME.search(setup_py_text)
+        name = match.group(1) if match else None
+    return name.strip() if isinstance(name, str) and name.strip() else None
 
 
 def frappe_dependencies(pyproject_text: object) -> dict[str, str] | None:
@@ -280,6 +396,12 @@ class Declarations:
     commit: str | None = None
     remotes: list[str] = field(default_factory=list)  # normalized host/path keys
     error: str | None = None
+    # Read from a remote ref only: the name bench renames the clone to (package_name),
+    # and what its pip and yarn installs need from the bench.
+    package: str | None = None
+    requires_python: str | None = None  # [project].requires-python
+    node_engine: str | None = None  # engines.node in package.json
+    package_json_error: str | None = None  # engines.node could not be read
 
     @property
     def readable(self) -> bool:
@@ -295,10 +417,15 @@ def declarations_from(
     branch: str | None = None,
     commit: str | None = None,
     remotes: list[str] | None = None,
+    package: str | None = None,
+    package_json: object = None,
 ) -> Declarations:
-    """Parse the three files into :class:`Declarations`; an unparseable one is an error."""
+    """Parse the files into :class:`Declarations`; an unparseable one is an error."""
     ranges = frappe_dependencies(pyproject)
     required = required_apps(hooks)
+    node = parsed(package_json, json.loads)
+    python = table(parsed(pyproject, toml.loads) or {}, "project").get("requires-python")
+    engine = table(node or {}, "engines").get("node")
     problems = []
     if ranges is None:
         problems.append("its pyproject.toml does not parse")
@@ -313,12 +440,17 @@ def declarations_from(
         commit=commit,
         remotes=list(remotes or []),
         error="; ".join(problems) or None,
+        package=package,
+        requires_python=python.strip() if isinstance(python, str) and python.strip() else None,
+        node_engine=engine.strip() if isinstance(engine, str) and engine.strip() else None,
+        package_json_error="its package.json does not parse" if node is None else None,
     )
 
 
 # ----------------------------------------------------------------------- bench reader
 
 SENTINEL = "@@CWCLI-APP-DEPS@@"
+TOOLING_SENTINEL = "@@CWCLI-BENCH-TOOLING@@"
 
 # Stdlib only, Python 3.6 syntax (old benches run old interpreters); the files ride
 # back raw and are parsed on the host, where toml and ast are.
@@ -359,6 +491,23 @@ for name in names:
         "branch": m.group(1) if m else None,
         "urls": urls,
     }
+if TOOLING:
+    # What get-app's installs run under: the bench venv's Python (uv pip install) and
+    # the node on this exec's PATH (yarn install), the exec bench get-app runs in.
+    import subprocess
+    def version(argv):
+        try:
+            text = subprocess.check_output(argv, stderr=subprocess.DEVNULL, timeout=30)
+        except Exception:
+            return None
+        lines = text.decode("utf-8", "replace").strip().splitlines()
+        return lines[-1].strip() if lines else None
+    python = os.path.join(bench, "env", "bin", "python")
+    tooling = {
+        "python": version([python, "-c", "import platform; print(platform.python_version())"]),
+        "node": version(["node", "-v"]),
+    }
+    sys.stdout.write("\n" + TOOLING_SENTINEL + json.dumps(tooling) + "\n")
 sys.stdout.write("\n" + SENTINEL + json.dumps(out) + "\n")
 """
 
@@ -382,21 +531,35 @@ def read_bench_apps(container, bench_path: str) -> dict[str, Declarations] | Non
     None when the read could not run (the caller reports it as unverified, never as
     "the bench holds no apps").
     """
-    script = f"SENTINEL = {SENTINEL!r}\n" + _BENCH_PY
+    read = _read_bench(container, bench_path, tooling=False)
+    return read[0] if read is not None else None
+
+
+def _line(text: str, prefix: str) -> dict | None:
+    for line in reversed(text.splitlines()):
+        if line.startswith(prefix):
+            try:
+                record = json.loads(line[len(prefix) :])
+            except ValueError:
+                return None
+            return record if isinstance(record, dict) else None
+    return None
+
+
+def _read_bench(
+    container, bench_path: str, *, tooling: bool
+) -> tuple[dict[str, Declarations], dict] | None:
+    """The bench's apps and, with ``tooling``, its Python and node versions (``{}``
+    when that line is absent; a version that could not be read is None)."""
+    script = f"SENTINEL = {SENTINEL!r}\nTOOLING_SENTINEL = {TOOLING_SENTINEL!r}\n"
+    script += f"TOOLING = {tooling!r}\n" + _BENCH_PY
     try:
         exit_code, output = container.exec_run(["sh", "-c", _RUN_SH, "sh", script, bench_path])
     except Exception:  # noqa: BLE001 - a read that cannot run is unverified, never fatal
         return None
     text = _decode(output)
-    record = None
-    for line in reversed(text.splitlines()):
-        if line.startswith(SENTINEL):
-            try:
-                record = json.loads(line[len(SENTINEL) :])
-            except ValueError:
-                record = None
-            break
-    if not isinstance(record, dict) or exit_code not in (0, None):
+    record = _line(text, SENTINEL)
+    if record is None or exit_code not in (0, None):
         return None
     found: dict[str, Declarations] = {}
     for name, files in record.items():
@@ -412,7 +575,7 @@ def read_bench_apps(container, bench_path: str) -> dict[str, Declarations] | Non
             branch=files.get("branch"),
             remotes=keys,
         )
-    return found
+    return found, _line(text, TOOLING_SENTINEL) or {}
 
 
 def bench_frappe_major(container, bench_path: str) -> int | None:
@@ -518,7 +681,14 @@ def _read_remote(url: str, ref: str | None) -> Declarations:
             return None
 
         pyproject = show("pyproject.toml")
+        package = package_name(pyproject, None, None)
+        if package is None:  # bench's own fallbacks, read only when pyproject names nothing
+            package = package_name(None, show("setup.cfg"), None) or package_name(
+                None, None, show("setup.py")
+            )
         module = app_catalog._module_for(repo, pyproject, dirs)
+        if module is None and package and package.replace("-", "_") in dirs:
+            module = package.replace("-", "_")
         if module is None:
             return Declarations(
                 app=repo.replace("-", "_"),
@@ -538,6 +708,8 @@ def _read_remote(url: str, ref: str | None) -> Declarations:
             branch=ref,
             commit=commit,
             remotes=[k for k in [app_catalog.remote_key(url)] if k],
+            package=package,
+            package_json=show("package.json"),
         )
         if unreadable:
             problems = [decl.error, f"could not read {', '.join(unreadable)}"]
@@ -668,6 +840,8 @@ class BenchState:
     installed: dict[str, set[str] | None]  # site -> installed apps, None when unreadable
     frappe_version: str | None = None
     planned_bench: bool = False  # a bench that does not exist yet (New bench)
+    python: str | None = None  # the bench venv's Python; None when not read
+    node: str | None = None  # the node bench get-app's yarn runs under; None when not read
 
 
 def read_bench_state(
@@ -675,7 +849,8 @@ def read_bench_state(
 ) -> BenchState:
     """Read the bench once for the plan: its apps, and the installed apps of each target
     site (a site about to be created holds frappe alone)."""
-    apps = read_bench_apps(container, bench_path)
+    bench = _read_bench(container, bench_path, tooling=True)
+    apps, tooling = bench if bench is not None else (None, {})
     installed: dict[str, set[str] | None] = {}
     real = [s for s in sites if s != new_site]
     if real:
@@ -697,6 +872,8 @@ def read_bench_state(
         sites=list(sites),
         installed=installed,
         frappe_version=frappe.version if frappe else None,
+        python=tooling.get("python") if isinstance(tooling.get("python"), str) else None,
+        node=tooling.get("node") if isinstance(tooling.get("node"), str) else None,
     )
 
 
@@ -756,6 +933,8 @@ class _Planner:
         self.picks: dict[str, tuple[str, str]] = {}
         self.pick: Callable[[str, str | None, list[str]], None] | None = None
         self.problems: list[PlanProblem] = []
+        # The apps/ name each planned fetch lands on (package and module) -> its repository.
+        self.landing: dict[str, str] = {}
         self.bench_apps = state.apps or {}
         major = semver(state.frappe_version)
         self.major = major[0] if major else None
@@ -992,6 +1171,50 @@ class _Planner:
                 f"required_apps form a cycle ({cycle}); neither bench nor Frappe can install it.",
             )
             return
+        clash = None
+        if decl is not None and not checkout:  # a fetch: bench renames the clone to its package
+            origin = source or target
+            names = [n for n in dict.fromkeys((decl.package, module)) if n]
+            for name in names:
+                other = self.landing.get(name)
+                if other is not None and other != origin:
+                    self.problem(
+                        "app.package_duplicate",
+                        "blocker",
+                        module,
+                        f"{origin} and {other} both declare the package name {name}; a bench "
+                        f"holds one app per package, so bench get-app would fail renaming the "
+                        f"second clone onto apps/{name}.",
+                        remedy="Keep one of them.",
+                    )
+                    return
+            clash = next(
+                (
+                    n
+                    for n in names
+                    if n in self.bench_apps and origin not in self.bench_apps[n].remotes
+                ),
+                None,
+            )
+            if clash is not None:
+                held = self.bench_apps[clash].remotes
+                self.problem(
+                    "app.package_clash",
+                    "blocker",
+                    module,
+                    f"{origin} declares the package name {clash}, but this bench already holds "
+                    f"apps/{clash}"
+                    + (f" from {held[0]}" if held else "")
+                    + f"; bench get-app would clone {origin} and then fail renaming the clone "
+                    f"onto apps/{clash}.",
+                    remedy=(
+                        f"Install the bench's own {clash} by name (cwcli apps install "
+                        f"{self.project} {clash}), or install {origin} on a bench that does not "
+                        f"hold {clash}."
+                    ),
+                )
+            for name in names:
+                self.landing.setdefault(name, origin)
         if module in self.nodes:
             planned = self.nodes[module]
             if requested and ref and planned.ref != ref:
@@ -1009,7 +1232,7 @@ class _Planner:
                     remedy=f"Pick {module} at {planned.ref or 'that ref'}, or clear its ref.",
                 )
             return
-        on_bench = module in self.bench_apps
+        on_bench = module in self.bench_apps and clash is None
         if decl is None:
             decl = self.bench_apps.get(module) or Declarations(app=module, error="not read")
         if not decl.readable:
@@ -1095,6 +1318,66 @@ class _Planner:
                     f"{parent} requires {module}, which is on this bench but not installed on "
                     f"{', '.join(missing)}; cwcli will install it there first.",
                 )
+
+    def check_tooling(self) -> None:
+        """Each app get-app would clone, against what its installs run under: uv pip
+        refuses a ``requires-python`` the bench venv does not meet, and yarn an
+        ``engines.node`` the container's node does not, both only after the clone."""
+        if self.state.planned_bench:
+            return  # the job re-plans on the real bench before anything is fetched
+        for name in self.order:
+            node, decl = self.nodes[name], self.decls[name]
+            if "fetch" not in node.action:
+                continue
+            if decl.package_json_error:
+                self.problem(
+                    "app.declarations_unverified",
+                    "notice",
+                    name,
+                    f"{name}'s engines.node could not be checked ({decl.package_json_error}).",
+                )
+            for spec, have, satisfies, code, field_name, tool in (
+                (
+                    decl.requires_python,
+                    self.state.python,
+                    pep440_contains,
+                    "app.python_range_mismatch",
+                    "requires-python",
+                    "Python",
+                ),
+                (
+                    decl.node_engine,
+                    self.state.node,
+                    npm_satisfies,
+                    "app.node_range_mismatch",
+                    "engines.node in package.json",
+                    "Node",
+                ),
+            ):
+                if spec is None:
+                    continue
+                ok = satisfies(spec, have) if have else None
+                if ok is None:
+                    self.problem(
+                        "app.declarations_unverified",
+                        "notice",
+                        name,
+                        f"{name}'s {field_name} {spec} could not be compared with the bench's "
+                        f"{tool} ({have or 'its version could not be read'}).",
+                    )
+                elif not ok:
+                    self.problem(
+                        code,
+                        "blocker",
+                        name,
+                        f"{name} at {node.ref or 'its default branch'} needs {tool} {spec} "
+                        f"({field_name}), but this bench runs {tool} {str(have).lstrip('v')}; "
+                        "bench get-app would clone it and then fail installing it.",
+                        remedy=(
+                            f"Pick the branch of {name} built for this bench, or a bench whose "
+                            f"{tool} fits."
+                        ),
+                    )
 
     def check_ranges(self) -> None:
         versions = {name: d.version for name, d in self.bench_apps.items()}
@@ -1379,6 +1662,7 @@ def build_plan(
     for target, ref in targets:
         pick(target, ref)
     planner.check_ranges()
+    planner.check_tooling()
     nodes = [planner.nodes[name] for name in planner.order]
     blocked = any(p.severity == "blocker" for p in planner.problems)
     needs_choice = any(p.severity == "choice" for p in planner.problems)
