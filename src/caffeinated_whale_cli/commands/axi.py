@@ -2626,6 +2626,15 @@ def axi_apps_plan(
     (`blocker`), ask (`consent`: `--with-deps`) or need a pick (`choice`:
     `--dep-source`). Exit 0 when nothing blocks, 1 when something does; a read that
     could not be made is a `notice`, never a pass.
+
+    A repository is identified by its package name, read as bench reads it
+    (pyproject.toml, then setup.cfg, then setup.py), because bench renames a fresh
+    clone to that name. A repository whose package the bench already holds from
+    another repository is `app.package_clash`, two requested repositories with one
+    package name are `app.package_duplicate`, and a `requires-python` or
+    `engines.node` the bench's Python or node does not meet is
+    `app.python_range_mismatch` or `app.node_range_mismatch`: each is a blocker,
+    because bench get-app would clone the repository and then fail.
     """
     try:
         result = core_app_deps.plan(
@@ -2715,7 +2724,9 @@ def axi_apps_install(
     Before anything is fetched, the app's declared Frappe range and required apps are
     read at the ref that will land (`cwcli axi apps plan` shows the same plan without
     acting). A range that does not fit the bench refuses, exit 1, with nothing
-    fetched; there is deliberately no override flag here (no named beneficiary, the
+    fetched, as does a repository whose package name the bench already holds from
+    another repository or whose `requires-python`/`engines.node` the bench cannot
+    meet; there is deliberately no override flag here (no named beneficiary, the
     M1 rule), the human verb's `--ignore-frappe-range` is the escape hatch. Missing
     required apps are exit 2 naming `--with-deps`, which consents to fetch and install
     them on the site first. That stays inside this verb's safe half: each required app

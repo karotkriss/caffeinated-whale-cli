@@ -1029,6 +1029,36 @@ def test_axi_apps_plan_is_a_read_with_an_honest_exit(monkeypatch):
     assert "--with-deps" in result.output  # the help line names how to apply it
 
 
+def test_install_refuses_a_package_the_bench_holds_before_any_clone(world, container):  # noqa: F811
+    """The plan and install agree on the name a clone lands on: a repository named unlike
+    its package (my-erp holding toolkit) is refused before bench get-app runs, where the
+    clone would fail renaming itself onto the bench's own apps/toolkit."""
+    fork = "https://github.com/acme/my-kit"
+    world.repos[fork] = {
+        None: Declarations(app="toolkit", package="toolkit", remotes=["github.com/acme/my-kit"])
+    }
+    container.available = ["frappe", "toolkit"]
+    with pytest.raises(CwcliError) as raised:
+        core_apps.install_apps("proj", [fork], sites=["a.localhost"])
+    assert raised.value.code == "app.package_clash" and "apps/toolkit" in raised.value.message
+    assert _gets(container) == [] and _installs(container) == []
+    assert container.available == ["frappe", "toolkit"]
+
+
+def test_axi_apps_plan_reports_a_package_clash_and_offers_no_install(monkeypatch):
+    from caffeinated_whale_cli.commands import axi
+    from tests.test_core_app_deps import FORK, UPSTREAM_ERPNEXT, _bench, _fork_world
+
+    plan = _fork_world().plan(_bench(erpnext=UPSTREAM_ERPNEXT), [(FORK, None)])
+    monkeypatch.setattr(app_deps, "plan", lambda *a, **k: Result(status=Status.OK, data=plan))
+    result = CliRunner().invoke(axi.app, ["apps", "plan", "proj", FORK, "--site", "a.localhost"])
+    assert result.exit_code == 1, result.output
+    assert "ok: false" in result.output
+    assert "blocker,app.package_clash,erpnext," in result.output
+    assert "apps install" not in result.output.split("problems[")[0]
+    assert "to apply this plan" not in result.output
+
+
 def test_axi_apps_plan_help_runs_the_plan_it_describes(monkeypatch):
     from caffeinated_whale_cli.commands import axi
 

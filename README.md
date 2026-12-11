@@ -3258,6 +3258,11 @@ cwcli axi apps install frappe-one booking --site erp.localhost --with-deps
 
 # Read-only: what installing an app would do, as TOON (the order, each range
 # against the bench, where each required app comes from). Exit 1 when it would refuse.
+# A repository is identified by its package name, read as bench reads it (pyproject.toml,
+# then setup.cfg, then setup.py). Blockers include a package the bench already holds from
+# another repository (app.package_clash), two requested repositories with one package
+# (app.package_duplicate), and a requires-python or engines.node the bench cannot meet
+# (app.python_range_mismatch, app.node_range_mismatch); install refuses the same, before any clone.
 cwcli axi apps plan frappe-one https://github.com/me/myapp --site erp.localhost --branch develop
 
 # Provision a new instance, bench, and site; the report prints as ONE TOON
