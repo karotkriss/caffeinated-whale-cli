@@ -388,6 +388,8 @@ SETTINGS = frozenset(
 # The least role a GET needs; anything not named here is a read every role may make.
 _GET_ROLES = {
     "/api/v1/integrations": "admin",
+    # A site's kept Administrator password (`axi new-site --generate-admin-password`).
+    "/api/v1/sites/admin-password": "admin",
     "/api/v1/backups/download": "operator",
     "/api/v1/publish/options": "operator",
 }
@@ -752,6 +754,44 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_site_admin_password(self, query: dict) -> None:
+        """The Administrator password cwcli generated when it created a site (Admin only),
+        with when it was kept: a change made later inside the site is not reflected.
+        ``kept: false`` when it kept none, with ``changed_at`` when ``cwcli run ...
+        set-admin-password`` replaced it; the value is never logged."""
+        from ..core import site_secrets
+
+        project = (query.get("project") or [""])[0]
+        bench_path = (query.get("bench_path") or [""])[0]
+        site = (query.get("site") or [""])[0]
+        if not project or not bench_path or not site:
+            self._send_error(
+                400,
+                ErrorKind.USAGE.value,
+                "site.required",
+                "Name the project, the bench path and the site.",
+            )
+            return
+        try:
+            password = site_secrets.reveal(project, bench_path, site)
+            kept_at = site_secrets.kept_at(project, bench_path, site) if password else None
+            changed_at = None if password else site_secrets.changed_at(project, bench_path, site)
+        except CwcliError as error:
+            self._send_error(500, error.kind.value, error.code, error.message)
+            return
+        self._send_json(
+            {
+                "data": {
+                    "project": project,
+                    "site": site,
+                    "kept": password is not None,
+                    "kept_at": kept_at,
+                    "changed_at": changed_at,
+                    "password": password,
+                }
+            }
+        )
 
     def _send_error(self, status: int, kind: str, code: str, message: str, **extra) -> None:
         self._send_json(_error_body(kind, code, message, **extra), status=status)
@@ -1324,6 +1364,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_metrics(query)
         elif path == "/api/v1/sites/icons":
             self._send_json({"data": {"icons": self.site_icons.all()}})
+        elif path == "/api/v1/sites/admin-password":
+            self._send_site_admin_password(query)
         elif path == "/api/v1/updates":
             self._send_updates()
         elif path == "/api/v1/schedules":

@@ -61,7 +61,7 @@ from pathlib import Path, PurePosixPath
 
 from ..utils import shared_home
 from ..utils.config_utils import cwcli_home
-from . import db_password, failure_causes, resolvers
+from . import db_password, failure_causes, resolvers, site_secrets
 from . import rm as core_rm
 from .envelope import Choice, Message, Result, Status
 from .errors import CwcliError, ErrorKind
@@ -82,6 +82,10 @@ class DropSiteOutcome:
     clean case. A drop that succeeded but left any of that unconfirmed still
     reports the site as gone (it is), but ``ok=False`` and a warning names exactly
     what remains, so a caller reading only the exit code still learns it.
+
+    ``already_absent`` is True only for an ``if_present`` call that found no such
+    site: nothing was backed up or dropped, and ``ok`` is True because the site is
+    gone, which is what the caller asked for.
     """
 
     project: str
@@ -90,6 +94,7 @@ class DropSiteOutcome:
     archived_host_path: str | None
     archive_pruned_in_container: bool
     ok: bool
+    already_absent: bool = False
 
 
 # ----------------------------------------------------------------- typed events
@@ -330,6 +335,16 @@ def backup_before_drop(
     return drop_dir
 
 
+def _forget_password(project_name: str, bench_path: str, site: str) -> list[Message]:
+    """Forget a gone site's kept Administrator password; a store that cannot is a
+    warning, never a failed drop of a site that is already gone."""
+    try:
+        site_secrets.forget(project_name, bench_path, site)
+    except CwcliError as error:
+        return [Message("site_secrets.not_forgotten", error.message)]
+    return []
+
+
 def drop_backed_up_site(
     container,
     project_name: str,
@@ -394,6 +409,7 @@ def drop_backed_up_site(
             f"{cause.text} {failed}" if cause else failed,
             detail={"output": tail} if tail else None,
         )
+    warnings.extend(_forget_password(project_name, bench_path, site))
 
     archives_after = _archived_site_names(container, archive_root)
     source = (
@@ -491,6 +507,7 @@ def drop_site(
     bench_path: str | None = None,
     auto_start: bool = False,
     consent: bool = False,
+    if_present: bool = False,
     db_root_password: str | None = None,
     on_event: OnEvent | None = None,
 ) -> Result[DropSiteOutcome]:
@@ -511,6 +528,11 @@ def drop_site(
 
     See the module docstring for the backup gate and the archive-relocation
     contract this owns.
+
+    ``if_present`` makes the drop idempotent: a site that the live check finds
+    absent is an ``OK`` outcome with ``already_absent=True`` instead of the
+    ``NOT_FOUND`` refusal, so a caller retrying a drop whose answer it lost is not
+    told it failed. A missing bench is still ``NOT_FOUND``.
     """
     emit: OnEvent = on_event or _noop
     warnings: list[Message] = []
@@ -529,7 +551,25 @@ def drop_site(
 
     resolvers.validate_bench_path(path)
     resolvers.require_bench_dir(container, path)
-    resolvers.require_site_dir(container, path, site)
+    try:
+        resolvers.require_site_dir(container, path, site)
+    except CwcliError as error:
+        if not (if_present and error.code == "site.not_found"):
+            raise
+        absent = DropSiteOutcome(
+            project=project_name,
+            site=site,
+            bench_path=path,
+            archived_host_path=None,
+            archive_pruned_in_container=False,
+            ok=True,
+            already_absent=True,
+        )
+        return Result(
+            status=Status.OK,
+            data=absent,
+            warnings=[*warnings, *_forget_password(project_name, path, site)],
+        )
 
     if not consent:
         return Result(

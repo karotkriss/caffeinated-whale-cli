@@ -31,6 +31,7 @@ import typer
 from rich.console import Console
 
 from ..core import docker as core_docker
+from ..core import resolvers, site_secrets
 from ..core.credbridge import credential_bridge
 from ..core.envelope import Status
 from ..core.errors import CwcliError
@@ -197,6 +198,29 @@ def _kill_interactive_process_group(container_id: str, pidfile: str) -> bool:
     return result.returncode == 0
 
 
+def _record_admin_password_change(plan: RunPlan, bench_args: list[str]) -> None:
+    """``bench set-admin-password`` just changed a site's Administrator password, so a
+    password cwcli kept for that site is stale: record the change in its place."""
+    if "set-admin-password" not in bench_args:
+        return
+    command_at = bench_args.index("set-admin-password")
+    site = None
+    for i, token in enumerate(bench_args[:command_at]):
+        if token == "--site" and i + 1 < command_at:
+            site = bench_args[i + 1]
+        elif token.startswith("--site="):
+            site = token.split("=", 1)[1]
+    try:
+        if site is None:
+            site = resolvers.resolve_default_site(plan.project, plan.bench_path)
+        site_secrets.changed_outside(plan.project, plan.bench_path, None if site == "all" else site)
+    except CwcliError as e:
+        stderr_console.print(
+            f"[yellow]Warning:[/yellow] the password the web UI keeps for this site may now "
+            f"be out of date: {e.message}"
+        )
+
+
 @handle_docker_errors
 def run(
     project_name: str = typer.Argument(
@@ -293,6 +317,8 @@ def run(
     if interactive:
         with _credential_bridged(plan):
             code = _exec_interactive(plan, verbose=verbose)
+        if code == 0:
+            _record_admin_password_change(plan, bench_args)
         raise typer.Exit(code=code)
 
     exit_code = 1
@@ -312,4 +338,6 @@ def run(
             stderr_console.print(f"[dim]{e.hint}[/dim]")
         raise typer.Exit(code=1) from e
 
+    if exit_code == 0:
+        _record_admin_password_change(plan, bench_args)
     raise typer.Exit(code=exit_code)

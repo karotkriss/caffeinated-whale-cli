@@ -1910,3 +1910,96 @@ def test_the_job_runner_names_itself_for_maintenance_records(fake_spawn, monkeyp
     jobs.run_job(record["id"])
 
     assert seen["env"] == record["id"]
+
+
+class TestStartDetached:
+    """A command-line caller starts the same durable job the web UI does."""
+
+    def test_starts_a_job_attributed_to_the_command_line(self, fake_spawn):
+        record, reused = jobs.start_detached(
+            "unlock", {"project": "p", "site": "s.localhost"}, {}, request_id="op-1"
+        )
+
+        assert reused is False and record["verb"] == "unlock"
+        assert record["origin"]["via"] == "axi" and record["origin"]["request_id"] == "op-1"
+        assert len(fake_spawn) == 1
+
+    def test_the_same_request_id_returns_the_job_it_started(self, fake_spawn):
+        first, _ = jobs.start_detached("unlock", {"project": "p"}, {}, request_id="op-2")
+
+        again, reused = jobs.start_detached("unlock", {"project": "p"}, {}, request_id="op-2")
+
+        assert reused is True and again["id"] == first["id"]
+        assert len(fake_spawn) == 1  # nothing new was started
+
+    def test_a_request_id_naming_another_operation_is_a_conflict(self, fake_spawn):
+        jobs.start_detached("unlock", {"project": "p"}, {}, request_id="op-3")
+
+        with pytest.raises(CwcliError) as exc:
+            jobs.start_detached("backup", {"project": "p"}, {}, request_id="op-3")
+
+        assert exc.value.code == "job.request_id_reused"
+
+    def test_a_request_id_naming_the_same_verb_on_another_target_is_a_conflict(self, fake_spawn):
+        jobs.start_detached(
+            "new-site", {"project": "p", "site": "a.example.com"}, {}, request_id="op-4"
+        )
+
+        with pytest.raises(CwcliError) as exc:
+            jobs.start_detached(
+                "new-site", {"project": "p", "site": "b.example.com"}, {}, request_id="op-4"
+            )
+
+        assert exc.value.code == "job.request_id_reused" and len(fake_spawn) == 1
+
+    def test_a_command_line_job_never_runs_with_the_admin_role(self, fake_spawn, monkeypatch):
+        from caffeinated_whale_cli.core import publish
+
+        seen = {}
+
+        def publish_site(project, site, **kwargs):
+            seen.update(kwargs)
+            return Result(status=Status.OK, data={"ok": True})
+
+        monkeypatch.setattr(publish, "publish_site", publish_site)
+        record, _ = jobs.start_detached(
+            "publish-site", {"project": "p", "site": "erp.example.com"}, {}
+        )
+
+        jobs.run_job(record["id"])
+
+        assert seen["admin"] is False
+
+    def test_a_job_is_not_admitted_while_another_process_holds_the_admission_lock(self, fake_spawn):
+        import threading
+
+        done = []
+        with jobs._requests_lock():
+            worker = threading.Thread(
+                target=lambda: done.append(jobs.create_job("unlock", {"project": "p"}, {}))
+            )
+            worker.start()
+            worker.join(timeout=0.3)
+            assert worker.is_alive() and done == []
+        worker.join(timeout=5)
+
+        assert len(done) == 1 and len(fake_spawn) == 1
+
+    @pytest.mark.parametrize("bad", ["", "-x", "has space", "x" * 81, "a/b"])
+    def test_a_malformed_request_id_is_refused_before_anything_starts(self, fake_spawn, bad):
+        with pytest.raises(CwcliError) as exc:
+            jobs.start_detached("unlock", {"project": "p"}, {}, request_id=bad)
+
+        assert exc.value.code == "job.request_id_invalid" and fake_spawn == []
+
+    def test_secrets_reach_only_the_worker_environment(self, fake_spawn):
+        record, _ = jobs.start_detached(
+            "new-site",
+            {"project": "p", "site": "s.localhost"},
+            {"remember_generated_admin": True},
+            secret_values={"admin_password": "pw-in-env"},
+        )
+
+        assert "pw-in-env" not in json.dumps(record)
+        env = fake_spawn[0][1]["env"]
+        assert env["CWCLI_JOB_ADMIN_PASSWORD"] == "pw-in-env"

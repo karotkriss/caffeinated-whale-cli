@@ -54,6 +54,7 @@ from ..core import rm as core_rm
 from ..core import rm_bench as core_rm_bench
 from ..core import rm_site as core_rm_site
 from ..core import scale as core_scale
+from ..core import site_secrets as core_site_secrets
 from ..core import start as core_start
 from ..core import status as core_status
 from ..core import stop as core_stop
@@ -894,6 +895,68 @@ def axi_unlock(
 # ------------------------------------------------------------------------------ new-site
 
 
+_DETACH_HELP = (
+    "Start it as a durable job and return its id at once instead of blocking; follow "
+    "it with `cwcli axi jobs show <id>`. It also shows on the web UI's Jobs page."
+)
+_REQUEST_ID_HELP = (
+    "With --detach: a caller's id for this operation. Repeating the call with the same "
+    "id returns the job it already started (reused: true) instead of starting another."
+)
+
+
+def _start_job(
+    verb: str,
+    target: dict,
+    args: dict,
+    *,
+    request_id: str | None,
+    consent: bool = False,
+    secret_values: dict | None = None,
+):
+    """Hand the operation to cwcli's durable job system and report the job; never returns."""
+    from .. import jobs as job_store
+
+    try:
+        record, reused = job_store.start_detached(
+            verb,
+            {k: v for k, v in target.items() if v is not None},
+            args,
+            request_id=request_id,
+            consent=consent,
+            secret_values={k: v for k, v in (secret_values or {}).items() if v},
+        )
+    except CwcliError as error:
+        emit_axi_error(error)
+        raise typer.Exit(exit_for(error.kind)) from None
+    typer.echo(
+        toon.encode(
+            {
+                "job": record["id"],
+                "verb": record.get("verb"),
+                "state": record.get("state"),
+                "reused": reused,
+                "request_id": request_id,
+            }
+        )
+    )
+    typer.echo(toon.block("help", [f"Run `cwcli axi jobs show {record['id']}` to follow it"]))
+    raise typer.Exit(0)
+
+
+def _refuse_request_id_without_detach(request_id: str | None, detach: bool) -> None:
+    if isinstance(request_id, str) and detach is not True:
+        emit_axi_error(
+            CwcliError(
+                ErrorKind.USAGE,
+                "job.request_id_needs_detach",
+                "--request-id names a detached job; it needs --detach.",
+                hint="add --detach, or drop --request-id",
+            )
+        )
+        raise typer.Exit(2)
+
+
 @app.command("new-site")
 def axi_new_site(
     project: str = typer.Argument(..., help="The Docker Compose project name."),
@@ -916,26 +979,99 @@ def axi_new_site(
         "--db-root-password",
         help="The instance's EXISTING MariaDB root password (checked before any work; it does not set a new one); default: the one saved at init, else 123.",
     ),
+    generate_admin_password: bool = typer.Option(
+        False,
+        "--generate-admin-password",
+        help="cwcli makes the Administrator password and keeps it sealed on this machine "
+        "(never printed); an Admin reads it on the web UI's site page.",
+    ),
+    seal_to: str = typer.Option(
+        None,
+        "--seal-to",
+        help="Also return the generated Administrator password sealed to this RSA public key "
+        "(base64url DER SubjectPublicKeyInfo, 3072 or 4096 bits) as admin_password_sealed; "
+        "needs --generate-admin-password. The password itself is still never printed.",
+    ),
+    detach: bool = typer.Option(False, "--detach", help=_DETACH_HELP),
+    request_id: str = typer.Option(None, "--request-id", help=_REQUEST_ID_HELP),
 ) -> None:
     """Create a site on an existing bench; emit the report as TOON.
 
     The Administrator password comes from CWCLI_ADMIN_PASSWORD or --admin-password
     (the flag wins); omitting both is a usage error. A stopped instance and an
     ambiguous multi-bench project are usage errors, as for `axi backup`.
+
+    `--generate-admin-password` is for a caller that must never hold the password
+    (one whose command lines are logged): cwcli makes a strong one, gives it to
+    `bench new-site` through the environment, and keeps it sealed on this machine
+    instead of printing it (`admin_password_kept: true`); an Admin reads it on the
+    web UI's site page. It cannot be combined with a given password.
+
+    `--seal-to <key>` also returns that password as `admin_password_sealed`, sealed
+    with RSA-OAEP-SHA256 to the caller's public key (base64url DER
+    SubjectPublicKeyInfo, RSA-3072 or RSA-4096), so only the key's holder can read it;
+    the key is checked before any job or site exists.
+
+    `--detach` starts the creation as a durable job and returns its id at once
+    (`job`, `state`, `reused`); `cwcli axi jobs show <id>` follows it. With
+    `--request-id`, repeating the call returns the job it already started.
     """
     import os as _os
+    import secrets as _secrets
 
-    password = admin_password or _os.environ.get("CWCLI_ADMIN_PASSWORD")
+    _refuse_request_id_without_detach(request_id, detach)
+    given = admin_password or _os.environ.get("CWCLI_ADMIN_PASSWORD")
+    if not isinstance(seal_to, str):  # a direct call (tests) leaves Typer's default object
+        seal_to = None
+    if seal_to is not None:
+        try:
+            if not generate_admin_password or given:
+                raise core_new_site.seal_needs_generated()
+            core_site_secrets.check_seal_key(seal_to)
+        except CwcliError as error:
+            emit_axi_error(error)
+            raise typer.Exit(exit_for(error.kind)) from None
+    if generate_admin_password and given:
+        emit_axi_error(
+            CwcliError(
+                ErrorKind.USAGE,
+                "new_site.admin_password_conflict",
+                "--generate-admin-password cannot be combined with a given password.",
+                hint="drop --admin-password and unset CWCLI_ADMIN_PASSWORD, or drop "
+                "--generate-admin-password",
+            )
+        )
+        raise typer.Exit(2)
+    password = _secrets.token_urlsafe(18) if generate_admin_password else given
     if not password:
         emit_axi_error(
             CwcliError(
                 ErrorKind.USAGE,
                 "new_site.admin_password_required",
                 "An Administrator password is required.",
-                hint="Set CWCLI_ADMIN_PASSWORD (recommended) or pass --admin-password.",
+                hint="Set CWCLI_ADMIN_PASSWORD (recommended), pass --admin-password, or "
+                "pass --generate-admin-password.",
             )
         )
         raise typer.Exit(2)
+    db_root = db_root_password or _os.environ.get("CWCLI_DB_ROOT_PASSWORD")
+    if detach is True:  # a direct call (tests) leaves Typer's default object here
+        _start_job(
+            "new-site",
+            {"project": project, "site": site, "bench": bench},
+            {
+                "apps": list(apps or []),
+                "default": default,
+                "developer_mode": dev_mode,
+                "with_deps": with_deps is True,
+                "dep_sources": _axi_dep_sources(dep_source),
+                "remember_generated_admin": generate_admin_password,
+                # The arg name avoids the words the secret-free spec refuses; the key is public.
+                **({"seal_generated_admin_to": seal_to} if seal_to is not None else {}),
+            },
+            request_id=request_id,
+            secret_values={"admin_password": password, "db_root_password": db_root},
+        )
     try:
         result = core_new_site.new_site(
             project,
@@ -947,7 +1083,9 @@ def axi_new_site(
             dep_sources=_axi_dep_sources(dep_source),
             default=default,
             developer_mode=dev_mode,
-            db_root_password=db_root_password or _os.environ.get("CWCLI_DB_ROOT_PASSWORD"),
+            db_root_password=db_root,
+            keep_admin_password=generate_admin_password,
+            seal_to=seal_to,
         )
     except CwcliError as error:
         emit_axi_error(error)
@@ -1670,6 +1808,167 @@ def axi_backups_list(
     )
 
 
+jobs_app = AxiTyper(help="Durable jobs (the web UI's detached work): read their state and events.")
+app.add_typer(jobs_app, name="jobs")
+
+_JOB_LIST_FIELDS = [
+    "id",
+    "verb",
+    "project",
+    "site",
+    "state",
+    "created_at",
+    "finished_at",
+    "exit_code",
+]
+_JOB_EVENT_FIELDS = ["seq", "at", "type", "phase", "ok", "stream", "message"]
+
+
+@jobs_app.command("list")
+def axi_jobs_list(
+    project: str = typer.Option(None, "--project", help="Only this instance's jobs."),
+) -> None:
+    """Every recorded job, newest first, with what it does and its state; TOON.
+
+    Jobs are the durable detached work the web UI starts, kept under the cwcli home:
+    every active job and the 100 most recent finished ones. A job's ``state`` is
+    queued, running, interrupting, succeeded, failed, interrupted, needs_choice or
+    unknown. Read one in full with ``cwcli axi jobs show <id>``.
+    """
+    from .. import jobs as job_store
+
+    rows = []
+    for record in job_store.list_jobs():
+        target = record.get("target") or {}
+        if project and target.get("project") != project:
+            continue
+        rows.append(
+            {
+                "id": record.get("id"),
+                "verb": record.get("verb"),
+                "project": target.get("project"),
+                "site": target.get("site"),
+                "state": record.get("state"),
+                "created_at": record.get("created_at"),
+                "finished_at": record.get("finished_at"),
+                "exit_code": record.get("exit_code"),
+            }
+        )
+    typer.echo(toon.table("jobs", rows, _JOB_LIST_FIELDS))
+
+
+@jobs_app.command("show")
+def axi_jobs_show(
+    job: str = typer.Argument(..., help="The job's id, from cwcli axi jobs list."),
+    after: int = typer.Option(
+        0, "--after", min=0, help="Only events after this sequence number (an earlier next_after)."
+    ),
+    limit: int = typer.Option(
+        100, "--limit", min=1, max=1000, help="At most this many events, oldest first."
+    ),
+) -> None:
+    """One job's record and a page of its events; TOON.
+
+    The record carries the job's verb, target, arguments, state, timestamps, exit
+    code, result, warnings and, when it failed, the error and cwcli's plain cause.
+    Events are returned oldest first after ``--after``, at most ``--limit`` of them;
+    ``next_after`` is the ``--after`` of the next read and ``events_remaining`` says
+    how many are still waiting, so a poller pages forward without reading the whole
+    log again (a long init writes thousands of events).
+    A job in state ``unknown`` lost its process or an output stream: its work may
+    still be running inside the instance, so it must never be retried blindly.
+    """
+    from .. import jobs as job_store
+
+    try:
+        record = job_store.read_job(job, include_events=True, after=after)
+    except CwcliError as exc:
+        shown = exc
+        if exc.code == "job.not_found" and not exc.hint:
+            shown = CwcliError(
+                exc.kind,
+                exc.code,
+                exc.message,
+                hint="list the recorded jobs with 'cwcli axi jobs list'; finished jobs past "
+                "the newest 100 are removed",
+            )
+        emit_axi_error(shown)
+        raise typer.Exit(exit_for(exc.kind)) from None
+
+    events = record.get("events") or []
+    page = events[:limit]
+    failure = record.get("error")
+    view: dict[str, Any] = {
+        "id": record.get("id"),
+        "verb": record.get("verb"),
+        "state": record.get("state"),
+        "target": record.get("target") or {},
+        "args": record.get("args") or {},
+        "origin": record.get("origin"),
+        "created_at": record.get("created_at"),
+        "started_at": record.get("started_at"),
+        "finished_at": record.get("finished_at"),
+        "exit_code": record.get("exit_code"),
+        "retryable": record.get("retryable"),
+        # The error without its detail: a command's full output already rides the events.
+        "error": (
+            {key: failure.get(key) for key in ("type", "code", "message", "hint")}
+            if isinstance(failure, dict)
+            else None
+        ),
+        "cause": record.get("cause"),
+        "choice": record.get("choice"),
+        "result": record.get("result"),
+        "event_count": record.get("event_count"),
+        "next_after": page[-1].get("seq", after) if page else after,
+        "events_remaining": len(events) - len(page),
+        "events": [_job_event_row(event) for event in page],
+    }
+    emit_result(view, warnings=record.get("warnings") or [])
+
+
+@jobs_app.command("interrupt")
+def axi_jobs_interrupt(
+    job: str = typer.Argument(..., help="The job's id, from cwcli axi jobs list."),
+) -> None:
+    """Ask a running job to stop through its command's cleanup path; emit its state as TOON.
+
+    The job's process is signalled the way the web UI's Interrupt does it, so the
+    command's own cleanup runs (a migrate leaves maintenance mode, a credential
+    bridge is torn down). A job that already finished is reported as it is,
+    unchanged, so repeating the call is safe. Follow it with `cwcli axi jobs show`.
+    """
+    from .. import jobs as job_store
+
+    try:
+        record = job_store.interrupt_job(job)
+    except CwcliError as error:
+        emit_axi_error(error)
+        raise typer.Exit(exit_for(error.kind)) from None
+    emit_result(
+        {
+            "job": record.get("id"),
+            "verb": record.get("verb"),
+            "state": record.get("state"),
+            "interrupt_requested": record.get("state") == "interrupting",
+        }
+    )
+
+
+def _job_event_row(event: dict) -> dict:
+    """One event as a flat table row: the recorder's own summary fields.
+
+    A lifecycle event (job_started, job_finished) keeps its phase and ok inside
+    ``data``, so a field missing at the top falls back to it."""
+    raw = event.get("data")
+    data: dict = raw if isinstance(raw, dict) else {}
+    row = {field: event.get(field, data.get(field)) for field in _JOB_EVENT_FIELDS}
+    message = row["message"]
+    if message is not None and not isinstance(message, str):
+        row["message"] = str(message)
+    return row
+
+
 db_access_app = AxiTyper(help="Site database users vs the frappe container's address.")
 app.add_typer(db_access_app, name="db-access")
 
@@ -2036,8 +2335,13 @@ def axi_apps_update(
             "backed up to the backup store after the preflight passes."
         ),
     ),
+    detach: bool = typer.Option(False, "--detach", help=_DETACH_HELP),
+    request_id: str = typer.Option(None, "--request-id", help=_REQUEST_ID_HELP),
 ) -> None:
     """Update app(s) and migrate affected sites; emit the report as TOON.
+
+    `--detach` runs the same update as a durable job and returns its id at once;
+    `--request-id` makes repeating the call return that job.
 
     Blocks until the update finishes and emits ONE terminal document, exactly as
     `axi backup` does for a minutes-long `bench backup`. Progress is deliberately
@@ -2086,6 +2390,30 @@ def axi_apps_update(
     backup store before anything changes (a blocker refuses before any backup), and a
     backup that does not verify stops it with nothing changed. `--no-backup` skips it.
     """
+    _refuse_request_id_without_detach(request_id, detach)
+    if detach is True:  # a direct call (tests) leaves Typer's default object here
+        _start_job(
+            "apps-update",
+            {"project": project, "bench": bench},
+            {
+                "apps": list(apps),
+                "sites": list(sites) if sites else [],
+                "clear_cache": clear_cache,
+                "clear_website_cache": clear_website_cache,
+                "build": build,
+                "skip_maintenance": skip_maintenance,
+                "skip_requirements": skip_requirements,
+                "force": force,
+                "no_preflight": no_preflight,
+                "dependency_checks": True,
+                "no_recache": no_recache,
+                "fix_branches": fix_branches,
+                "with_deps": with_deps is True,
+                "dep_sources": _axi_dep_sources(dep_source),
+                "no_backup": no_backup,
+            },
+            request_id=request_id,
+        )
     try:
         result = core_update.update(
             project,
@@ -2376,8 +2704,13 @@ def axi_apps_install(
     ),
     with_deps: bool = typer.Option(False, "--with-deps", help=_AXI_WITH_DEPS_HELP),
     dep_source: list[str] = typer.Option(None, "--dep-source", help=_AXI_DEP_SOURCE_HELP),
+    detach: bool = typer.Option(False, "--detach", help=_DETACH_HELP),
+    request_id: str = typer.Option(None, "--request-id", help=_REQUEST_ID_HELP),
 ) -> None:
     """Ensure and install ONE app on ONE named site; emit the report as TOON.
+
+    `--detach` runs the same install as a durable job and returns its id at once;
+    `--request-id` makes repeating the call return that job.
 
     Before anything is fetched, the app's declared Frappe range and required apps are
     read at the ref that will land (`cwcli axi apps plan` shows the same plan without
@@ -2449,6 +2782,22 @@ def axi_apps_install(
     borrows the host's `gh`/`glab` auth for an in-container fetch without the raw
     token ever entering the container; it is inert for public repos.
     """
+    _refuse_request_id_without_detach(request_id, detach)
+    if detach is True:  # a direct call (tests) leaves Typer's default object here
+        _start_job(
+            "apps-install",
+            {"project": project, "bench": bench},
+            {
+                "apps": [app_name],
+                "sites": [site],
+                "branch": branch,
+                "if_not_present": if_not_present,
+                "require_absent": not if_not_present,
+                "with_deps": with_deps is True,
+                "dep_sources": _axi_dep_sources(dep_source),
+            },
+            request_id=request_id,
+        )
     try:
         result = core_apps.install_apps(
             project,
@@ -3456,6 +3805,105 @@ def _drop_site_narrate(event) -> None:
         print(event.text, file=sys.stderr, flush=True)
 
 
+def _publish_narrate(event) -> None:
+    """Each publish step as it starts and ends, to STDERR, so stdout stays one TOON document."""
+    from ..core import publish as core_publish
+
+    if isinstance(event, core_publish.PublishStepStart):
+        print(event.message, file=sys.stderr, flush=True)
+    elif isinstance(event, core_publish.PublishStepEnd):
+        print(
+            f"  {event.phase}: {event.status} {event.message}".rstrip(), file=sys.stderr, flush=True
+        )
+    elif isinstance(event, core_publish.PublishNotice):
+        print(event.text, file=sys.stderr, flush=True)
+
+
+@app.command("publish")
+def axi_publish(
+    project: str = typer.Argument(..., help="The Docker Compose project name."),
+    site: str = typer.Argument(
+        ..., help="The site; its name is the public domain, e.g. erp.example.com."
+    ),
+    bench: str = typer.Option(None, "--bench", help="Which bench: numeric index or label."),
+    detach: bool = typer.Option(False, "--detach", help=_DETACH_HELP),
+    request_id: str = typer.Option(None, "--request-id", help=_REQUEST_ID_HELP),
+) -> None:
+    """Publish ONE site at its own name through this machine's DNS and proxy integrations; TOON.
+
+    The same steps as the web UI's Publish site, run through the integrations that
+    are on here (Cloudflare DNS for the record, Nginx Proxy Manager for the proxy
+    host and its Let's Encrypt certificate), then a check that
+    `https://<site>/api/method/ping` answers. The site's name is its public domain,
+    so a `.localhost` site cannot be published.
+
+    Each step reads what exists before it writes, so running it again repeats only
+    what is missing, and a site that is already published is reported as done.
+    The site itself is never touched: a failed publish leaves it as it was.
+
+    `ok` is false, exit 1, when any step failed; `parts` names each step's state and
+    its reason. With neither integration on it refuses, exit 1, naming them.
+    A name already published for another instance or bench is refused; moving a
+    publication, pointing a name at another address, or taking over one whose
+    site is gone stay in the web UI, where an Admin does them.
+
+    Step progress goes to stderr. A stopped project is a usage error naming
+    `cwcli start`, as for every bench-scoped verb.
+    """
+    from ..core import publish as core_publish
+
+    _refuse_request_id_without_detach(request_id, detach)
+    if detach is True:  # a direct call (tests) leaves Typer's default object here
+        try:
+            core_publish.check_domain(site)  # a name that can never be published fails now
+        except CwcliError as error:
+            emit_axi_error(error)
+            raise typer.Exit(exit_for(error.kind)) from None
+        _start_job(
+            "publish-site",
+            {"project": project, "site": site, "bench": bench},
+            {},
+            request_id=request_id,
+        )
+    try:
+        result = core_publish.publish_site(project, site, bench=bench, on_event=_publish_narrate)
+    except CwcliError as error:
+        emit_axi_error(error)
+        raise typer.Exit(exit_for(error.kind)) from None
+    if result.status is CoreStatus.NEEDS_CHOICE:
+        assert result.choice is not None
+        emit_axi_choice_as_usage_error(result.choice)
+        raise typer.Exit(2)
+    assert result.data is not None
+    emit_result(result.data, warnings=result.warnings)
+    # ok, NOT result.status: a failed step is reported, not raised.
+    raise typer.Exit(0 if result.data.ok else 1)
+
+
+@app.command("unpublish")
+def axi_unpublish(
+    site: str = typer.Argument(..., help="The published site's name (its domain)."),
+) -> None:
+    """Remove what cwcli created to publish a site: proxy host, certificate, DNS records; TOON.
+
+    Each part is removed only while it still matches what cwcli wrote; anything
+    changed by hand is left and reported in `left`, and a part that cannot be
+    removed now (its integration off, its service unreachable) is in `failed` and
+    stays recorded, so running it again finishes it. A name cwcli never published
+    is a success with nothing removed. The site itself is never touched.
+    """
+    from ..core import publish as core_publish
+
+    try:
+        result = core_publish.unpublish_site(site, on_event=_publish_narrate)
+    except CwcliError as error:
+        emit_axi_error(error)
+        raise typer.Exit(exit_for(error.kind)) from None
+    assert result.data is not None
+    emit_result(result.data, warnings=result.warnings)
+    raise typer.Exit(0 if result.data.ok else 1)
+
+
 @app.command("rm-site")
 def axi_rm_site(
     project: str = typer.Argument(..., help="The Docker Compose project name."),
@@ -3472,6 +3920,14 @@ def axi_rm_site(
         "--yes",
         help="REQUIRED consent to permanently drop this site's database and files.",
     ),
+    if_present: bool = typer.Option(
+        False,
+        "--if-present",
+        help="Idempotent: a site that is already gone is a success (already_absent: true, "
+        "exit 0) instead of site.not_found (exit 1). A missing bench still fails.",
+    ),
+    detach: bool = typer.Option(False, "--detach", help=_DETACH_HELP),
+    request_id: str = typer.Option(None, "--request-id", help=_REQUEST_ID_HELP),
 ) -> None:
     """Permanently drop ONE site; emit the outcome as TOON (never prompts).
 
@@ -3507,6 +3963,11 @@ def axi_rm_site(
     caller that only checks the exit code still learns it.
 
     bench's own output goes to stderr in full and unparsed.
+
+    `--if-present` is for a caller that retries a drop whose answer it lost: a site
+    the live check finds absent is reported as `already_absent: true` with exit 0,
+    and nothing is backed up or dropped. Without it an absent site is
+    `site.not_found` (exit 1), so a typo is never silently accepted.
     """
     if not yes:
         emit_axi_error(
@@ -3519,12 +3980,23 @@ def axi_rm_site(
         )
         raise typer.Exit(exit_for(ErrorKind.USAGE))
 
+    _refuse_request_id_without_detach(request_id, detach)
+    if detach is True:  # a direct call (tests) leaves Typer's default object here
+        _start_job(
+            "rm-site",
+            {"project": project, "site": site, "bench": bench},
+            {"if_present": if_present},
+            request_id=request_id,
+            consent=yes,
+            secret_values={"db_root_password": db_root_password},
+        )
     try:
         result = core_rm_site.drop_site(
             project,
             site,
             bench=bench,
             consent=yes,
+            if_present=if_present,
             db_root_password=db_root_password,
             on_event=_drop_site_narrate,
         )
@@ -3547,7 +4019,9 @@ def axi_rm_site(
     # already happened, and failing here would make an agent retry a mutation
     # that already succeeded.
     warnings = list(result.warnings)
-    if not cache.recache_project(project, bench_path=outcome.bench_path, warnings=warnings):
+    if not outcome.already_absent and not cache.recache_project(
+        project, bench_path=outcome.bench_path, warnings=warnings
+    ):
         print(
             f"Warning: site dropped, but re-caching '{project}' failed; "
             "run 'cwcli inspect --update' to refresh.",

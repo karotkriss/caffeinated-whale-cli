@@ -333,6 +333,29 @@ class TestRestoreApply:
         assert "adm1n" not in FakeContainer._s(call["cmd"])
         assert call["environment"]["CWCLI_ADMIN_PASSWORD"] == "adm1n"
 
+    def test_a_new_admin_password_forgets_the_kept_one(self, monkeypatch, tmp_path):
+        from caffeinated_whale_cli.core import site_secrets
+
+        monkeypatch.setenv("CWCLI_HOME", str(tmp_path))
+        sealed = site_secrets.seal("proj", BENCH_PATH, SITE, "generated-pw")
+        site_secrets.remember("proj", BENCH_PATH, SITE, sealed)
+        c = FakeContainer()
+        _patch_apply(monkeypatch, c)
+
+        core_restore.restore_apply(
+            _plan(), mariadb_root_username="root", mariadb_root_password=SECRET_PW, consent=True
+        )
+        assert site_secrets.reveal("proj", BENCH_PATH, SITE) == "generated-pw"
+
+        core_restore.restore_apply(
+            _plan(),
+            mariadb_root_username="root",
+            mariadb_root_password=SECRET_PW,
+            admin_password="adm1n",
+            consent=True,
+        )
+        assert site_secrets.reveal("proj", BENCH_PATH, SITE) is None
+
     def test_hard_restore_failure_raises_precondition(self, monkeypatch):
         c = FakeContainer(restore_exit=1)
         _patch_apply(monkeypatch, c)
