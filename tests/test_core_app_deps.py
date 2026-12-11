@@ -100,7 +100,19 @@ class TestPackageName:
         assert (
             app_deps.package_name("[tool.x]\n", "[metadata]\nname = erpnext\n", None) == "erpnext"
         )
-        setup_py = 'from setuptools import setup\nsetup(name="erpnext", version="1")\n'
+        setup_py = (
+            'from setuptools import setup\nsetup(\n    name="erpnext",\n    version="1",\n)\n'
+        )
+        assert app_deps.package_name(None, None, setup_py) == "erpnext"
+
+    @pytest.mark.parametrize(
+        "setup_py",
+        [
+            'import setuptools\nsetuptools.setup(\n    name="erpnext",\n)\n',
+            'from setuptools import setup\napp_name = "erpnext"\nsetup(name=app_name)\n',
+        ],
+    )
+    def test_setup_py_is_named_wherever_bench_s_regex_finds_it(self, setup_py):
         assert app_deps.package_name(None, None, setup_py) == "erpnext"
 
     def test_a_name_nothing_states_literally_is_none(self):
@@ -761,6 +773,13 @@ class TestToolingFits:
         assert notice.code == "app.declarations_unverified" and notice.severity == "notice"
         assert plan.ok
 
+    def test_an_unparseable_package_json_is_a_node_notice_only(self):
+        plan = self._plan(requires_python=">=3.10", package_json_error="its package.json bad")
+        (notice,) = plan.problems
+        assert notice.code == "app.declarations_unverified" and notice.severity == "notice"
+        assert "engines.node" in notice.message and "Frappe range" not in notice.message
+        assert plan.ok
+
     def test_an_app_already_on_the_bench_is_not_reinstalled_so_not_checked(self):
         held = Declarations(app="shop", requires_python=">=3.99")
         plan = _World().plan(_tooled(_bench(shop=held), python="3.11.4"), [("shop", None)])
@@ -907,7 +926,9 @@ class TestRemoteReadFailsClosed:
         decl = app_deps._read_remote("https://example.com/acme/legacy-erp", "main")
         assert decl.readable and (decl.app, decl.package) == ("erpnext", "erpnext")
 
-    def test_a_package_json_that_does_not_parse_is_unverified(self, tmp_path, monkeypatch):
+    def test_a_package_json_that_does_not_parse_leaves_the_rest_readable(
+        self, tmp_path, monkeypatch
+    ):
         files = {
             "pyproject.toml": '[project]\nname = "shop"\n',
             "shop/__init__.py": "",
@@ -915,7 +936,8 @@ class TestRemoteReadFailsClosed:
         }
         _serve_from(monkeypatch, _remote_app(tmp_path, files=files))
         decl = app_deps._read_remote(self.URL, "main")
-        assert not decl.readable and "package.json" in decl.error
+        assert decl.readable and decl.app == "shop"
+        assert "package.json" in decl.package_json_error
 
 
 def test_a_pinned_required_app_comes_from_the_catalog_only(monkeypatch):

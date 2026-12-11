@@ -292,19 +292,8 @@ def app_version(pyproject_text: object, init_text: object) -> str | None:
     return match.group(1) if match else None
 
 
-def _setup_py_name(text: str) -> str | None:
-    """A top-level ``setup(name="...")`` literal, read with ``ast`` as bench reads it."""
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return None
-    for node in tree.body:
-        call = node.value if isinstance(node, ast.Expr) else None
-        if isinstance(call, ast.Call) and getattr(call.func, "id", None) == "setup":
-            for kwarg in call.keywords:
-                if kwarg.arg == "name" and isinstance(kwarg.value, ast.Constant):
-                    return str(kwarg.value.value)
-    return None
+# bench/utils/app.py get_app_name's own setup.py fallback, verbatim.
+_SETUP_PY_NAME = re.compile(r"name\s*=\s*['\"](.*)['\"]")
 
 
 def package_name(
@@ -312,7 +301,8 @@ def package_name(
 ) -> str | None:
     """The Python package name bench renames a fresh clone to (bench/utils/app.py
     ``get_app_name``): ``[project].name`` in pyproject.toml, else ``[metadata] name`` in
-    setup.cfg, else the ``setup(name=...)`` literal in setup.py. None when none says."""
+    setup.cfg, else the first ``name = "..."`` in setup.py, by bench's own regex. None
+    when none says."""
     name = table(parsed(pyproject_text, toml.loads) or {}, "project").get("name")
     if not (isinstance(name, str) and name.strip()) and isinstance(setup_cfg_text, str):
         config = configparser.ConfigParser(interpolation=None)
@@ -322,7 +312,8 @@ def package_name(
         except configparser.Error:
             name = None
     if not (isinstance(name, str) and name.strip()) and isinstance(setup_py_text, str):
-        name = _setup_py_name(setup_py_text)
+        match = _SETUP_PY_NAME.search(setup_py_text)
+        name = match.group(1) if match else None
     return name.strip() if isinstance(name, str) and name.strip() else None
 
 
@@ -410,6 +401,7 @@ class Declarations:
     package: str | None = None
     requires_python: str | None = None  # [project].requires-python
     node_engine: str | None = None  # engines.node in package.json
+    package_json_error: str | None = None  # engines.node could not be read
 
     @property
     def readable(self) -> bool:
@@ -439,8 +431,6 @@ def declarations_from(
         problems.append("its pyproject.toml does not parse")
     if required is None:
         problems.append("its hooks.py required_apps is not a literal list")
-    if node is None:
-        problems.append("its package.json does not parse")
     return Declarations(
         app=app,
         version=app_version(pyproject, init),
@@ -453,6 +443,7 @@ def declarations_from(
         package=package,
         requires_python=python.strip() if isinstance(python, str) and python.strip() else None,
         node_engine=engine.strip() if isinstance(engine, str) and engine.strip() else None,
+        package_json_error="its package.json does not parse" if node is None else None,
     )
 
 
@@ -1338,6 +1329,13 @@ class _Planner:
             node, decl = self.nodes[name], self.decls[name]
             if "fetch" not in node.action:
                 continue
+            if decl.package_json_error:
+                self.problem(
+                    "app.declarations_unverified",
+                    "notice",
+                    name,
+                    f"{name}'s engines.node could not be checked ({decl.package_json_error}).",
+                )
             for spec, have, satisfies, code, field_name, tool in (
                 (
                     decl.requires_python,
